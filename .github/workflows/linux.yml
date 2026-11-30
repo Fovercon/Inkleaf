@@ -55,6 +55,10 @@ jobs:
           npm run test:platform
           npm run test:regressions
 
+      - name: Verify updater survives systemd user service exit
+        timeout-minutes: 2
+        run: node scripts/test-linux-update-scope.mjs
+
       - name: Verify button hints and keyboard descriptions
         timeout-minutes: 2
         run: dbus-run-session -- xvfb-run -a --server-args='-screen 0 1360x880x24' npm run test:tooltips-ui
