@@ -12,7 +12,7 @@
 
 ## Graphviz：离线图表
 
-插件中心中的 **Graphviz 图表 v1.0.0** 随软件提供，默认启用，无需安装 Graphviz 或联网。用 `dot` 或 `graphviz` 围栏：
+插件中心中的 **Graphviz 图表 v1.1.0** 随软件提供，默认启用，支持离线渲染。把图表源码写在 `dot` 或 `graphviz` 围栏中。
 
 ````markdown
 ```dot
