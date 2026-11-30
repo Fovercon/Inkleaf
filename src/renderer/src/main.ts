@@ -31,7 +31,7 @@ import { openHistory, openProperties, type DocumentToolsContext } from './docume
 import { openMedia } from './mediaTools'
 import { openTable } from './tableTools'
 import { openDaily, openTemplates } from './writingTools'
-import { rememberLibrary, libraryWorkspace, openLibraries, openLayouts } from './workspaces'
+import { normalizeLibraryRoot, rememberLibrary, saveLibraryWorkspace, libraryWorkspace, openLibraries, openLayouts } from './workspaces'
 import { openAdvancedSearch, openTagRename } from './searchTools'
 import { applyReadingSettings, openReadingSettings } from './readingSettings'
 import { toolDialog, element } from './toolDialog'
@@ -247,7 +247,6 @@ async function withLibraryLoading<T>(operation: () => Promise<T>): Promise<T> {
   finally { libraryLoads--; updateLibraryFeedback() }
 }
 
-function normalizeLibraryRoot(root: string): string { return root.replace(/\/+$/, '') || '/' }
 function isInLibrary(path: string, root = runtime.libraryRoot): boolean {
   if (!root) return false
   const normalized = normalizeLibraryRoot(root)
@@ -273,7 +272,7 @@ async function openLibraryNow(root: string, options?: OpenLibraryOptions): Promi
       libraryFailure = '当前编辑未能保存，请先保存后再切换书库。'
       return false
     }
-    if (runtime.libraryRoot) rememberLibrary(runtime.libraryRoot, { tabs: tabs.paths(), activeIndex: tabs.activeIndex, expanded: getState().expandedDirs })
+    if (runtime.libraryRoot) saveLibraryWorkspace(runtime.libraryRoot, { tabs: tabs.paths(), activeIndex: tabs.activeIndex, expanded: getState().expandedDirs })
     const remembered = !options?.restoreSession ? libraryWorkspace(normalized) : undefined
     await sessionSave
     const treeData = await window.mdr.openLibrary(normalized)
@@ -286,11 +285,11 @@ async function openLibraryNow(root: string, options?: OpenLibraryOptions): Promi
     const state = getState()
     state.collapsed.sidebar = false
     state.expandedDirs = remembered?.expanded ?? state.expandedDirs.filter(path => isInLibrary(path, normalized))
-    tree.load(treeData, true)
+    const documentCount = tree.load(treeData, true)
     saveState()
     setSidebarTab('files')
     $('#library-name').textContent = normalized.split('/').pop() || '书库'
-    rememberLibrary(normalized)
+    rememberLibrary(normalized, documentCount)
     if (remembered?.tabs.length) {
       tabs.restorePaths(remembered.tabs, remembered.activeIndex)
       if (tabs.activePath) await openFileNow(tabs.activePath)
@@ -852,7 +851,7 @@ async function closeLibrary() {
     editor.setMutationLocked(true)
     try {
       await saveAllDocuments()
-      if (runtime.libraryRoot) rememberLibrary(runtime.libraryRoot, { tabs: tabs.paths(), activeIndex: tabs.activeIndex, expanded: getState().expandedDirs })
+      if (runtime.libraryRoot) saveLibraryWorkspace(runtime.libraryRoot, { tabs: tabs.paths(), activeIndex: tabs.activeIndex, expanded: getState().expandedDirs })
       await window.mdr.closeLibrary()
       runtime.libraryRoot = null
       session.libraryRoot = null
@@ -1335,7 +1334,7 @@ async function boot() {
 }
 
 window.addEventListener('beforeunload', () => {
-  if (runtime.libraryRoot) rememberLibrary(runtime.libraryRoot, { tabs: tabs.paths(), activeIndex: tabs.activeIndex, expanded: getState().expandedDirs })
+  if (runtime.libraryRoot) saveLibraryWorkspace(runtime.libraryRoot, { tabs: tabs.paths(), activeIndex: tabs.activeIndex, expanded: getState().expandedDirs })
   void editor.saveNow().catch(error => console.error('Save during close failed', error))
 })
 

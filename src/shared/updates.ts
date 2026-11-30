@@ -1,4 +1,4 @@
-export type UpdateStatus = 'idle' | 'checking' | 'available' | 'downloading' | 'ready' | 'installing' | 'up-to-date' | 'error' | 'unsupported'
+export type UpdateStatus = 'idle' | 'checking' | 'interrupted' | 'available' | 'downloading' | 'ready' | 'installing' | 'up-to-date' | 'error' | 'unsupported'
 export interface UpdateState {
   status: UpdateStatus
   currentVersion: string

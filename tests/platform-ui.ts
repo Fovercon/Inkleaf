@@ -131,6 +131,20 @@ window.platformUiTest = (async () => {
   dispose()
   checks.push('AppImage download, progress, cancellation, save safeguards, installation retry and focus preservation')
 
+  state = { ...candidate, installationKind: 'appimage', status: 'interrupted', message: '上次安装中断，当前仍在运行 0.2.3。' }
+  dispose = setupUpdater(beforeInstall)
+  await tick()
+  assert(!query('.ink-update-notice').hidden, 'Interrupted installation is announced on startup')
+  const checksBeforeRecovery = counts.check
+  query<HTMLButtonElement>('#btn-updates').click()
+  assert(query('#ink-update-description').textContent?.includes('上次安装中断'), 'Opening the toolbar keeps recovery instructions visible')
+  assert(counts.check === checksBeforeRecovery && action('保存并重启安装').hidden, 'Viewing the interruption does not install a staged file')
+  action('检查并恢复更新').click()
+  await tick()
+  assert(counts.check === checksBeforeRecovery + 1, 'User can explicitly recheck the official release and retry')
+  dispose()
+  checks.push('Interrupted AppImage notice and explicit recovery action')
+
   setupPlatformUi('darwin')
   state = { ...candidate, status: 'ready', installationKind: 'mac-app' }
   dispose = setupUpdater(beforeInstall)

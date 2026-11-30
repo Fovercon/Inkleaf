@@ -1,19 +1,33 @@
 import { constants } from 'node:fs'
+import { randomUUID } from 'node:crypto'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
+
+/** Replace a complete ticket, leaving the previous generation intact on failed writes. */
+export async function writeUpdateTicket(cache: string, ticket: object): Promise<void> {
+  const pending = path.join(cache, 'transaction-' + randomUUID() + '.tmp')
+  const file = await fs.open(pending, 'wx', 0o600)
+  try {
+    try {
+      await file.writeFile(JSON.stringify(ticket))
+      await file.sync()
+    } finally { await file.close() }
+    await fs.rename(pending, path.join(cache, 'transaction.json'))
+  } finally { await fs.rm(pending, { force: true }) }
+}
 
 function entryInfo(filename: string) {
   return fs.lstat(filename).catch(error => { if (error.code !== 'ENOENT') throw error })
 }
 
-async function privateDirectory(directory: string): Promise<boolean> {
+export async function privateDirectory(directory: string): Promise<boolean> {
   const info = await entryInfo(directory)
   return !!info && info.isDirectory() && info.uid === process.getuid?.() &&
     (info.mode & 0o777) === 0o700 && await fs.realpath(directory) === directory
 }
 
-async function readUpdateFile(filename: string): Promise<string> {
+export async function readUpdateFile(filename: string): Promise<string> {
   const file = await fs.open(filename, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
   try {
     const info = await file.stat()
@@ -22,14 +36,14 @@ async function readUpdateFile(filename: string): Promise<string> {
   } finally { await file.close() }
 }
 
-async function removeOwnedEntry(filename: string, directory = false): Promise<void> {
+export async function removeOwnedEntry(filename: string, directory = false): Promise<void> {
   const info = await entryInfo(filename)
   if (info && info.uid === process.getuid?.() && (directory ? info.isDirectory() : info.isFile())) {
     await fs.rm(filename, { recursive: directory, force: true })
   }
 }
 
-async function removeDownload(cache: string, downloaded: unknown, appImage: boolean): Promise<void> {
+export async function removeDownload(cache: string, downloaded: unknown, appImage: boolean): Promise<void> {
   if (typeof downloaded !== 'string' || path.basename(downloaded) !== (appImage ? 'update.AppImage' : 'update.zip')) return
   const directory = path.dirname(downloaded)
   if (path.dirname(directory) !== cache || !/^download-[A-Za-z0-9]{6}$/.test(path.basename(directory))) return

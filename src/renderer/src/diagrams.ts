@@ -91,11 +91,11 @@ export function registerDiagramPlugins(onChange: () => void) {
   for (const plantuml of [false, true]) {
     const id = plantuml ? 'bundled.plantuml' : 'bundled.graphviz'
     const command = `${id}.settings`
-    registerBundledPlugin(id, { id, name: plantuml ? 'PlantUML 图表' : 'Graphviz 图表', version: plantuml ? '1.1.0' : '1.0.0', author: 'Inkleaf', category: '图表',
+    registerBundledPlugin(id, { id, name: plantuml ? 'PlantUML 图表' : 'Graphviz 图表', version: plantuml ? '1.2.0' : '1.0.0', author: 'Inkleaf', category: '图表',
       description: plantuml ? '渲染 PlantUML 图表，内置官方和 Kroki 免费服务预设，也可连接本机服务。' : '离线渲染 DOT 流程、依赖、结构和算法图。',
-      usage: plantuml ? '使用 plantuml 或 puml 围栏。在图表服务中选择官方 / Kroki 免费服务或填写本机地址，保存后代码将发送给所选服务。未配置时保留源码；不支持外部 include/import。' : '使用 dot 或 graphviz 围栏，无需网络。大图或语法错误会保留源码。',
+      usage: plantuml ? '使用 plantuml 或 puml 围栏。在图表服务中选择官方 / Kroki 免费服务或填写本机地址，保存后代码将发送给所选服务。支持 !include <C4/C4_Container> 等标准库引用。' : '使用 dot 或 graphviz 围栏，无需网络。大图或语法错误会保留源码。',
       examples: [{ title: '基础示例', markdown: plantuml ? '```plantuml\n@startuml\nAlice -> Bob: Hello\nBob --> Alice: OK\n@enduml\n```' : '```dot\ndigraph { Start -> Check; Check -> Done [label="yes"]; Check -> Start [label="retry"]; }\n```' }],
-      changelog: [...(plantuml ? [{ version: '1.1.0', notes: '官方与 Kroki 免费服务预设、独立协议、固定样例连接测试。' }] : []), { version: '1.0.0', notes: '首次支持图表渲染、净化 SVG、错误提示和查看源码。' }],
+      changelog: [...(plantuml ? [{ version: '1.2.0', notes: '支持渲染器自带标准库和官方 C4 示例引用。' }, { version: '1.1.0', notes: '官方与 Kroki 免费服务预设、独立协议、固定样例连接测试。' }] : []), { version: '1.0.0', notes: '首次支持图表渲染、净化 SVG、错误提示和查看源码。' }],
       contributes: { commands: [{ id: command, title: '图表服务设置…' }] }, permissions: ['render', 'commands'],
     }, ink => {
       ink.commands.register({ id: command, title: '图表服务设置…', run: () => openServiceSettings('diagram') })

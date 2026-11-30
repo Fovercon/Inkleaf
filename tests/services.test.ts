@@ -70,3 +70,17 @@ test('abort releases a stalled reader even when transport cancellation never set
   await assert.rejects(() => readBounded(response, 100, () => controller.abort(), controller.signal), /取消/)
   assert.equal(cleanup, true)
 })
+
+test('both transports map the official C4 entry to the packaged renderer library', () => {
+  const url = 'https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Container.puml'
+  const source = '@startuml\n!include ' + url + '\nSHOW_LEGEND()\n@enduml'
+  const expected = source.replace(url, '<C4/C4_Container>')
+  for (const provider of ['plantuml', 'kroki'] as const) {
+    assert.equal(diagramPath(source, provider), diagramPath(expected, provider))
+    assert.doesNotThrow(() => diagramPath('!include <awslib/Compute/Lambda>', provider))
+    for (const invalid of [url + '?raw=1', '<C4/../file>', '<$user/file>', '~/private', 'https://example.org/C4.puml']) {
+      assert.throws(() => diagramPath('!include ' + invalid, provider))
+    }
+  }
+  assert.equal(inflateSync(Buffer.from(diagramPath(source, 'kroki').split('/').pop()!, 'base64url')).toString(), expected)
+})
