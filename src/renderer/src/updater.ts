@@ -128,6 +128,9 @@ export function setupUpdater(beforeInstall: () => Promise<void>): () => void {
     if (status === 'checking' || pending === 'check') {
       heading = '正在检查更新'
       description = '稍等片刻，正在查找新版本。'
+    } else if (status === 'interrupted') {
+      heading = '上次更新未完成'
+      description = limited(state.message)
     } else if (status === 'available') {
       heading = '新的一页，已经准备好'
       description = manual
@@ -188,8 +191,8 @@ export function setupUpdater(beforeInstall: () => Promise<void>): () => void {
     releaseButton.hidden = !safeReleaseUrl(state.releaseUrl)
     releaseButton.textContent = manual ? '查看安装包' : '查看版本详情'
     releaseButton.className = manual ? 'ink-update-button ink-update-primary ink-update-manual' : 'ink-update-button ink-update-link'
-    checkButton.hidden = !['idle', 'up-to-date', 'error'].includes(status)
-    checkButton.textContent = status === 'error' ? '重试检查' : '检查更新'
+    checkButton.hidden = !['idle', 'up-to-date', 'error', 'interrupted'].includes(status)
+    checkButton.textContent = status === 'interrupted' ? '检查并恢复更新' : status === 'error' ? '重试检查' : '检查更新'
     downloadButton.hidden = manual || (status !== 'available' && !(status === 'error' && !!state.version))
     downloadButton.textContent = status === 'error' ? '重新下载' : '下载更新'
     installButton.hidden = manual || (status !== 'ready' && status !== 'installing')
@@ -205,15 +208,15 @@ export function setupUpdater(beforeInstall: () => Promise<void>): () => void {
     installButton.disabled = pending !== null || locked()
     cancelButton.disabled = cancelPending || locked()
 
-    const actionable = status === 'available' || status === 'ready'
+    const actionable = status === 'available' || status === 'ready' || status === 'interrupted'
     if (trigger) {
       trigger.dataset.updateAvailable = String(actionable)
-      const label = actionable ? manual ? '有新版安装包，查看更新' : '新版本已准备好，查看更新' : '检查更新'
+      const label = status === 'interrupted' ? '上次更新未完成，查看恢复选项' : actionable ? manual ? '有新版安装包，查看更新' : '新版本已准备好，查看更新' : '检查更新'
       trigger.setAttribute('aria-label', label)
       trigger.title = label
     }
     notice.hidden = !overlay.hidden || !actionable || dismissedNotices.has(noticeKey())
-    noticeText.textContent = manual ? `Inkleaf ${version} 新版安装包已发布` : status === 'ready' ? `Inkleaf ${version} 已准备就绪` : `Inkleaf ${version} 可以更新了`
+    noticeText.textContent = status === 'interrupted' ? `更新至 ${version} 时中断，点击查看` : manual ? `Inkleaf ${version} 新版安装包已发布` : status === 'ready' ? `Inkleaf ${version} 已准备就绪` : `Inkleaf ${version} 可以更新了`
     footerNote.textContent = manual ? '新版 deb 需通过系统包管理器安装。' : '发现新版本时会提醒你，下载和安装由你决定。'
   }
 
@@ -271,7 +274,7 @@ export function setupUpdater(beforeInstall: () => Promise<void>): () => void {
     notice.hidden = true
     render()
     if (wasClosed) panel.focus({ preventScroll: true })
-    if (check) void run('check')
+    if (check && state.status !== 'interrupted') void run('check')
   }
 
   const onTrigger = () => open(true)
