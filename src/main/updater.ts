@@ -3,7 +3,8 @@ import path from 'node:path'
 import fs from 'node:fs/promises'
 import { constants, createReadStream } from 'node:fs'
 import { createHash, randomBytes } from 'node:crypto'
-import { execFile, spawn } from 'node:child_process'
+import { execFile, type ChildProcess } from 'node:child_process'
+import { launchUpdateHelper } from './updateHelperLaunch'
 import { promisify } from 'node:util'
 import { Readable } from 'node:stream'
 import type { UpdateState } from '../shared/updates'
@@ -207,7 +208,7 @@ export async function installUpdate(): Promise<UpdateState> {
   if (!update || !downloaded || state.status !== 'ready' || installBusy) return state
   installBusy = true
   let job: string | null = null, launched = false, ticketWritten = false
-  let helperChild: ReturnType<typeof spawn> | null = null
+  let helperChild: ChildProcess | null = null
   setState('installing', '正在准备重启安装…', 100)
   try {
     const linux = state.installationKind === 'appimage'
@@ -244,13 +245,7 @@ export async function installUpdate(): Promise<UpdateState> {
     await writeUpdateTicket(cacheRoot(), { nonce, version: update.version, target, job, ack, result, downloaded })
     ticketWritten = true
     const args = [target, staged, downloaded, update.sha256, String(process.pid), ack, nonce, update.version, result]
-    // A service's default KillMode stops detached children when its main PID exits.
-    // Move the updater into its own user scope before it reports readiness.
-    const cgroup = linux ? await fs.readFile('/proc/self/cgroup', 'utf8').catch(() => '') : ''
-    const serviceLaunch = linux && cgroup.split('\n').some(line => line.endsWith('.service'))
-    const child = serviceLaunch
-      ? spawn('/usr/bin/systemd-run', ['--user', '--scope', '--quiet', '--', helper, ...args], { detached: true, stdio: 'ignore' })
-      : spawn(helper, args, { detached: true, stdio: 'ignore' })
+    const child = await launchUpdateHelper(helper, args)
     helperChild = child
     await new Promise<void>((resolve, reject) => { child.once('spawn', resolve); child.once('error', reject) })
     child.unref(); launched = true
