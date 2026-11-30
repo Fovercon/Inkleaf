@@ -132,10 +132,10 @@ export class TabManager {
     }
   }
 
-  removePath(path: string, directory = false): DocSession | null {
+  removePath(path: string, directory = false, keepDirty = false): DocSession | null {
     const current = this.get()
     const oldActive = this.active
-    this.tabs = this.tabs.filter(tab => tab.path !== path && !(directory && tab.path.startsWith(path + '/')))
+    this.tabs = this.tabs.filter(tab => (keepDirty && tab.dirty) || (tab.path !== path && !(directory && tab.path.startsWith(path + '/'))))
     this.active = current ? this.tabs.indexOf(current) : -1
     if (this.active < 0 && this.tabs.length) this.active = Math.min(Math.max(oldActive, 0), this.tabs.length - 1)
     if (!this.tabs.length) this.active = -1

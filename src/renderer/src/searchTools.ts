@@ -1,6 +1,7 @@
 import { element, input, toolDialog, type ToolDialog } from './toolDialog'
 import { lineDiff, type DocumentToolsContext } from './documentTools'
-import type { BatchPreview, SearchOptions } from '../../shared/knowledge'
+import type { BatchPreview, SearchMatch, SearchOptions } from '../../shared/knowledge'
+import { searchSnippet } from './searchResult'
 
 /** Reviewable per-file changes; main process owns the actual prepared contents. */
 export function showBatch(d: ToolDialog, preview: BatchPreview, ctx: DocumentToolsContext) {
@@ -14,7 +15,13 @@ export function showBatch(d: ToolDialog, preview: BatchPreview, ctx: DocumentToo
     checked.onchange = () => checked.checked ? selected.add(file.path) : selected.delete(file.path)
     checked.onclick = e => e.stopPropagation()
     label.append(checked, document.createTextNode(` ${file.path.slice(preview.root.length + 1)} · ${file.count} 处`)); summary.append(label)
-    const diff = element('pre', lineDiff(file.before, file.after), 'tool-diff'); details.append(summary, diff); box.append(details)
+    details.append(summary)
+    details.addEventListener('toggle', () => {
+      if (details.open && !details.querySelector('.tool-diff')) {
+        details.append(element('pre', lineDiff(file.before, file.after), 'tool-diff'))
+      }
+    })
+    box.append(details)
   }
   d.button('应用选中文件', async () => {
     if (!selected.size) throw new Error('请至少选择一个文件')
@@ -30,7 +37,7 @@ export function showBatch(d: ToolDialog, preview: BatchPreview, ctx: DocumentToo
   }, box).disabled = !preview.files.length
 }
 
-export function openAdvancedSearch(ctx: DocumentToolsContext) {
+export function openAdvancedSearch(ctx: DocumentToolsContext, openHit: (hit: SearchMatch) => Promise<void>) {
   if (!ctx.root()) return
   const d = toolDialog('书库搜索与替换', true), form = element('div', '', 'tool-row')
   const fields = {
@@ -51,8 +58,13 @@ export function openAdvancedSearch(ctx: DocumentToolsContext) {
   d.button('搜索', async () => {
     invalidate(); await ctx.save(); const result = await window.mdr.advancedSearch(options()); results.replaceChildren()
     for (const match of result.matches) {
-      const b = d.button(`${match.path.slice(ctx.root()!.length + 1)}:${match.line}  ${match.text}`, async () => { d.dialog.close(); await ctx.open(match.path, match.line) }, results)
+      const b = d.button('', () => {
+        d.dialog.addEventListener('close', () => void openHit(match), { once: true })
+        d.dialog.close()
+      }, results)
       b.className = 'search-hit'
+      const location = match.path.slice(ctx.root()!.length + 1) + ':' + match.line + (match.range ? ':' + match.range.column : '')
+      b.append(element('span', location, 'search-hit-location'), searchSnippet(match))
     }
     d.status.textContent = `${result.files} 篇文档，${result.total} 处匹配${result.truncated ? '；仅显示前 1000 条，请缩小范围' : ''}`
   })

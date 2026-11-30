@@ -1,11 +1,7 @@
-/**
- * Standalone HTML export built from the live preview DOM:
- * everything Typora users keep asking for — single file, styles inlined,
- * images and KaTeX fonts embedded as data URLs, mermaid kept as rendered SVG.
- */
+import { element, toolDialog } from './toolDialog'
 
 const EXPORT_CSS_EXTRA = `
-  html, body { margin: 0; padding: 0; background: #fff; }
+  html, body { display: block; height: auto; overflow: visible; margin: 0; padding: 0; background: #fff; }
   .md-preview { margin: 0 auto; padding: 48px 12px 90px; box-sizing: border-box; }
   @media print {
     .md-preview { max-width: 100%; padding: 0; }
@@ -14,13 +10,23 @@ const EXPORT_CSS_EXTRA = `
   }
 `
 
+export function chooseDiagramFallback(problem: string): Promise<'cancel' | 'retry' | 'source'> {
+  const d = toolDialog('导出图表')
+  d.body.append(element('p', problem + ' 可重新渲染，或用源码代替尚未生成的图表。'))
+  return new Promise(resolve => {
+    d.dialog.addEventListener('close', () => resolve('cancel'), { once: true })
+    d.button('以源码导出', () => { resolve('source'); d.dialog.close() })
+    d.button('重试渲染', () => { resolve('retry'); d.dialog.close() })
+  })
+}
+
 function escapeContent(s: string): string {
   return s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!)
 }
 
 async function toDataUrl(url: string): Promise<string | null> {
   try {
-    const r = await fetch(url)
+    const r = await fetch(url, { signal: AbortSignal.timeout(15000) })
     if (!r.ok) return null
     const buf = new Uint8Array(await r.arrayBuffer())
     const chunks: string[] = []
@@ -35,6 +41,7 @@ async function toDataUrl(url: string): Promise<string | null> {
 }
 
 export async function buildStandaloneHtml(previewEl: HTMLElement, title: string): Promise<string> {
+  const clone = previewEl.cloneNode(true) as HTMLElement
   let css = ''
   try {
     const res = await fetch('renderer.css')
@@ -43,12 +50,11 @@ export async function buildStandaloneHtml(previewEl: HTMLElement, title: string)
     /* fall back to bare content */
   }
 
-  const clone = previewEl.cloneNode(true) as HTMLElement
-
   // embed local/remote images as data URLs so the file is truly standalone
   const imgs = Array.from(clone.querySelectorAll('img'))
   for (const img of imgs) {
     const src = img.getAttribute('src') ?? ''
+    if (!src) { img.replaceWith(document.createTextNode(img.alt)); continue }
     if (src.startsWith('data:')) continue
     const data = await toDataUrl(src)
     if (data) img.src = data

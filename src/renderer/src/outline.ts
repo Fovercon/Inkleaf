@@ -1,90 +1,121 @@
-interface OutlineItem {
-  id: string
-  level: number
-  text: string
+import { getState, saveState } from './state'
+
+interface Section {
+  heading: HTMLElement
+  row: HTMLElement
 }
 
-// collapsed heading ids (per app session; Obsidian-style outline folding)
-const collapsed = new Set<string>()
+export class DocumentOutline {
+  private sections: Section[] = []
+  private activeRow: HTMLElement | null = null
 
-export function buildOutline(preview: HTMLElement, nav: HTMLElement) {
-  const headings = Array.from(preview.querySelectorAll<HTMLElement>('h1,h2,h3,h4,h5,h6'))
-  nav.innerHTML = ''
-  if (!headings.length) {
-    const empty = document.createElement('div')
-    empty.className = 'tree-empty'
-    empty.textContent = '（无标题）'
-    nav.appendChild(empty)
-    return
+  constructor(private preview: HTMLElement, private nav: HTMLElement, private scroller: HTMLElement) {}
+
+  clear() {
+    this.sections = []
+    this.activeRow = null
+    this.nav.replaceChildren()
   }
 
-  const items: OutlineItem[] = headings.map((h) => ({
-    id: h.id,
-    level: Number(h.tagName[1]),
-    text: h.textContent ?? '',
-  }))
-  const minLevel = Math.min(...items.map((i) => i.level))
-
-  // an item is hidden when any of its ancestors is collapsed
-  const stack: OutlineItem[] = []
-  const hidden: boolean[] = items.map((it) => {
-    while (stack.length && stack[stack.length - 1].level >= it.level) stack.pop()
-    const isHidden = stack.some((a) => collapsed.has(a.id))
-    stack.push(it)
-    return isHidden
-  })
-
-  items.forEach((it, i) => {
-    if (hidden[i]) return
-    const hasChildren = !!items[i + 1] && items[i + 1].level > it.level
-    const row = document.createElement('div')
-    row.className = 'outline-item' + (hasChildren ? ' has-children' : '')
-    row.dataset.id = it.id
-    row.style.paddingLeft = `${(it.level - minLevel) * 12 + 6}px`
-    row.title = it.text
-
-    const disc = document.createElement('span')
-    disc.className = 'ol-disc'
-    disc.textContent = hasChildren ? (collapsed.has(it.id) ? '▸' : '▾') : ''
-    if (hasChildren) {
-      disc.addEventListener('click', (e) => {
-        e.stopPropagation()
-        if (collapsed.has(it.id)) collapsed.delete(it.id)
-        else collapsed.add(it.id)
-        buildOutline(preview, nav)
-        updateActiveHeading(preview, nav)
-      })
+  build(path: string | null) {
+    this.clear()
+    const headings = Array.from(this.preview.querySelectorAll<HTMLElement>('h1,h2,h3,h4,h5,h6'))
+    if (!headings.length) {
+      const empty = document.createElement('div')
+      empty.className = 'tree-empty'
+      empty.textContent = '（无标题）'
+      this.nav.append(empty)
+      return
     }
 
-    const text = document.createElement('span')
-    text.className = 'ol-text'
-    text.textContent = it.text
+    const saved = path ? getState().foldedHeadingsByPath[path] : []
+    const collapsed = new Set(Array.isArray(saved) ? saved : [])
+    const levelOf = (heading: HTMLElement) => Number(heading.tagName[1])
+    const minLevel = headings.reduce((min, heading) => Math.min(min, levelOf(heading)), 6)
+    const fragment = document.createDocumentFragment()
+    let foldedParent: { level: number; row: HTMLElement } | undefined
 
-    row.addEventListener('click', () => {
-      const target = preview.querySelector(`#${CSS.escape(it.id)}`)
-      target?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    headings.forEach((heading, index) => {
+      const level = levelOf(heading)
+      if (foldedParent && level > foldedParent.level) {
+        this.sections.push({ heading, row: foldedParent.row })
+        return
+      }
+      foldedParent = undefined
+      const key = heading.id || `#${index}`
+      const title = heading.textContent ?? ''
+      const hasChildren = index + 1 < headings.length && levelOf(headings[index + 1]) > level
+      const row = document.createElement('div')
+      row.className = 'outline-item' + (hasChildren ? ' has-children' : '')
+      row.dataset.id = key
+      row.style.paddingLeft = `${(level - minLevel) * 12 + 6}px`
+
+      const disc = document.createElement(hasChildren ? 'button' : 'span')
+      disc.className = 'ol-disc'
+      if (disc instanceof HTMLButtonElement) {
+        const folded = collapsed.has(key)
+        disc.type = 'button'
+        disc.setAttribute('aria-expanded', String(!folded))
+        disc.title = `${folded ? '展开' : '折叠'}「${title}」`
+        disc.setAttribute('aria-label', disc.title)
+        disc.textContent = folded ? '▸' : '▾'
+        if (folded) foldedParent = { level, row }
+        disc.addEventListener('click', e => {
+          e.stopPropagation()
+          if (!path) return
+          if (folded) collapsed.delete(key)
+          else collapsed.add(key)
+          const byPath = getState().foldedHeadingsByPath
+          if (collapsed.size) byPath[path] = [...collapsed]
+          else delete byPath[path]
+          saveState()
+          const restoreFocus = document.activeElement === disc
+          this.build(path)
+          if (restoreFocus) this.sections[index]?.row.querySelector('button')?.focus({ preventScroll: true })
+        })
+      }
+      const label = document.createElement('button')
+      label.type = 'button'
+      label.className = 'ol-text'
+      label.title = title
+      label.textContent = title
+      row.addEventListener('click', () => heading.scrollIntoView({ behavior: 'smooth', block: 'start' }))
+      row.append(disc, label)
+      fragment.append(row)
+      this.sections.push({ heading, row })
     })
-
-    row.appendChild(disc)
-    row.appendChild(text)
-    nav.appendChild(row)
-  })
-}
-
-export function updateActiveHeading(preview: HTMLElement, nav: HTMLElement) {
-  const items = nav.querySelectorAll<HTMLElement>('.outline-item')
-  if (!items.length) return
-  const headings = Array.from(preview.querySelectorAll<HTMLElement>('h1,h2,h3,h4,h5,h6'))
-  const threshold = preview.getBoundingClientRect().top + 90
-  let activeHeading: HTMLElement | null = null
-  for (const h of headings) {
-    if (h.getBoundingClientRect().top <= threshold) activeHeading = h
+    this.nav.append(fragment)
+    this.updateActiveHeading()
   }
-  let activeEl: HTMLElement | null = null
-  for (const it of Array.from(items)) {
-    const isActive = !!activeHeading && it.dataset.id === activeHeading.id
-    it.classList.toggle('active', isActive)
-    if (isActive) activeEl = it
+
+  updateActiveHeading() {
+    if (!this.sections.length || !this.scroller.clientHeight) return
+    const threshold = this.scroller.getBoundingClientRect().top + 90
+    const maxScroll = this.scroller.scrollHeight - this.scroller.clientHeight
+    let index = this.sections.length - 1
+    if (maxScroll <= 1 || this.scroller.scrollTop < maxScroll - 1) {
+      // Heading positions can change while images load, so read live positions.
+      let low = 0, high = this.sections.length
+      while (low < high) {
+        const mid = Math.floor((low + high) / 2)
+        if (this.sections[mid].heading.getBoundingClientRect().top <= threshold) low = mid + 1
+        else high = mid
+      }
+      index = low - 1
+    }
+    const row = this.sections[index]?.row ?? null
+    if (row === this.activeRow) return
+    this.activeRow?.classList.remove('active')
+    this.activeRow?.querySelector('.ol-text')?.removeAttribute('aria-current')
+    this.activeRow = row
+    if (!row) return
+    row.classList.add('active')
+    row.querySelector('.ol-text')?.setAttribute('aria-current', 'location')
+    if (this.nav.clientHeight) {
+      const viewport = this.nav.getBoundingClientRect()
+      const item = row.getBoundingClientRect()
+      if (item.top < viewport.top) this.nav.scrollTop += item.top - viewport.top
+      else if (item.bottom > viewport.bottom) this.nav.scrollTop += item.bottom - viewport.bottom
+    }
   }
-  activeEl?.scrollIntoView({ block: 'nearest' })
 }

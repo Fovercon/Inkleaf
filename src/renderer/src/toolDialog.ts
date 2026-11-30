@@ -7,13 +7,13 @@ export function input(label: string, value = '', type = 'text') {
   field.type = type; field.value = value; field.setAttribute('aria-label', label); wrap.append(field)
   return { wrap, field }
 }
-export function toolDialog(title: string, wide = false) {
+export function toolDialog(title: string, wide = false, stacked = false) {
   const previous = document.querySelector<HTMLDialogElement>('dialog.knowledge-dialog')
-  if (previous) { previous.close(); previous.remove() }
+  if (previous && !stacked) { previous.close(); previous.remove() }
   const prior = document.activeElement as HTMLElement | null
   const dialog = element('dialog', '', 'knowledge-dialog' + (wide ? ' wide' : ''))
   const heading = element('h2', title), body = element('div', '', 'tool-body')
-  heading.id = 'tool-heading'; dialog.setAttribute('aria-labelledby', heading.id)
+  heading.id = stacked ? 'conflict-heading' : 'tool-heading'; dialog.setAttribute('aria-labelledby', heading.id)
   const status = element('p', '', 'tool-status'); status.setAttribute('role', 'status')
   const footer = element('div', '', 'tool-actions'), close = element('button', '关闭')
   let busy = false
@@ -23,7 +23,8 @@ export function toolDialog(title: string, wide = false) {
   footer.append(close); dialog.append(heading, body, status, footer); document.body.append(dialog); dialog.showModal()
   const run = async (operation: () => unknown | Promise<unknown>) => {
     if (busy) return
-    busy = true; dialog.setAttribute('aria-busy', 'true'); status.textContent = '正在处理…'
+    busy = true; dialog.setAttribute('aria-busy', 'true')
+    status.classList.remove('error'); status.textContent = '正在处理…'
     const controls = [...dialog.querySelectorAll<HTMLInputElement>('button, input, select, textarea')]
     const disabled = controls.map(c => c.disabled); controls.forEach(c => c.disabled = true)
     try { await operation(); if (status.textContent === '正在处理…') status.textContent = '' }

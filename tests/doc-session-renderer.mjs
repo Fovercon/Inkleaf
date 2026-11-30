@@ -36,6 +36,7 @@ try {
     loader: { '.woff2': 'file', '.woff': 'file', '.ttf': 'file' }, logLevel: 'silent',
   })
   await writeFile(path.join(temporary, 'index.html'), await readFile(path.join(root, 'src/renderer/index.html')))
+  await build({ entryPoints: [path.join(root, 'src/main/documentWindow.ts')], outfile: path.join(temporary, 'document-window.cjs'), bundle: true, platform: 'node', external: ['electron'] })
   const env = { ...process.env }
   delete env.ELECTRON_RUN_AS_NODE
   execFileSync(require('electron'), [

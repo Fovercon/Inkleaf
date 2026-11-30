@@ -89,7 +89,7 @@
   font-weight: 700;
   font-size: 0.95em;
   margin: 0.5em 0 0.25em;
-  color: var(--callout-accent, var(--accent));
+  color: color-mix(in srgb, var(--callout-accent, var(--accent)) 40%, var(--text));
 }
 .md-preview blockquote.md-callout > p:first-child:empty { display: none; }
 .md-preview blockquote.md-callout > *:last-child { margin-bottom: 0.3em; }

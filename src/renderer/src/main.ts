@@ -4,26 +4,27 @@ import 'katex/dist/katex.min.css'
 
 import { getState, saveState, runtime, PaneKey, ThemePref } from './state'
 import { escapeHtml } from './util'
-import { applyTheme, setTheme, cycleTheme, onThemeChange, currentTheme } from './theme'
+import { applyTheme, setTheme, onThemeChange, currentTheme } from './theme'
 import { FileTree } from './fileTree'
-import { EditorPane } from './editor'
-import { clearPreview, renderPreview, handleLinkClick, setTaskToggleHandler, onPreviewRendered } from './preview'
-import { buildOutline, updateActiveHeading } from './outline'
+import { reviewSaveConflict, ConflictDeferred } from './saveConflictDialog'
+import { EditorPane, SaveConflict, writeDraft } from './editor'
+import { clearPreview, renderPreview, ensurePreview, snapshotForExport, handleLinkClick, setTaskToggleHandler, onPreviewRendered } from './preview'
+import { DocumentOutline } from './outline'
 import { setupSync } from './syncScroll'
 import { setupLightbox } from './lightbox'
 import { openPalette } from './commandPalette'
-import { buildStandaloneHtml } from './export'
+import { buildStandaloneHtml, chooseDiagramFallback } from './export'
 import { setupUpdater } from './updater'
 import { setupPlatformUi } from './platform'
 import { setupTooltips } from './tooltips'
-import { registerCommand, runCommand } from './commands'
+import { getCommand, registerCommand, runCommand } from './commands'
 import { applyFocusModes, toggleFocusMode, toggleTypewriter, setupFocusHighlight } from './focus'
 import { setWikilinkNav } from './wikilink'
 import { setBacklinkNav, refreshBacklinks } from './backlink'
 import { TabManager, type DocSession } from './docSession'
 import { bootPlugins, onPluginStateChange, pluginSnapshot } from './pluginRuntime'
 import { openPluginCenter, setupPluginCenter } from './pluginCenter'
-import { registerModelPlugin } from './modelReader'
+import { registerModelPlugin, openSelectionAction, selectionActionEnabled } from './modelReader'
 import { openServiceSettings } from './serviceSettings'
 import { registerDiagramPlugins } from './diagrams'
 import { registerCalloutPlugin } from './bundled-callout'
@@ -33,6 +34,8 @@ import { openTable } from './tableTools'
 import { openDaily, openTemplates } from './writingTools'
 import { normalizeLibraryRoot, rememberLibrary, saveLibraryWorkspace, libraryWorkspace, openLibraries, openLayouts } from './workspaces'
 import { openAdvancedSearch, openTagRename } from './searchTools'
+import { revealSearchResult, verifySearchRevision } from './searchResult'
+import type { SearchMatch } from '../../shared/knowledge'
 import { applyReadingSettings, openReadingSettings } from './readingSettings'
 import { toolDialog, element } from './toolDialog'
 import { registerPanel, listPanels, getPanel, attachPanelResizers, type PanelDef } from './panels'
@@ -46,6 +49,7 @@ const previewScroll = $('#preview-scroll')
 const outlinePane = $('#outline-pane')
 const preview = $('#preview')
 const outlineNav = $('#outline')
+const outline = new DocumentOutline(preview, outlineNav, previewScroll)
 const editorHost = $('#editor-host')
 const treeHost = $('#file-tree')
 const saveStateEl = $('#save-state')
@@ -167,6 +171,10 @@ function applyLayout() {
   $('#library-empty-description').textContent = tree.hasDocuments
     ? '从左侧选择一篇文档，或新建一页，记录此刻的想法。'
     : '这里还没有 Markdown 文档。新建一页，让文字开始生长。'
+  if (!runtime.currentFile && tabs.count) {
+    $('#library-empty-title').textContent = '继续阅读'
+    $('#library-empty-description').textContent = '点击上方标签回到刚才的文档，或从书库中另选一篇。'
+  }
   if (!runtime.currentFile && runtime.libraryRoot) renderHome()
 }
 
@@ -257,6 +265,12 @@ function parentDirectory(path: string): string {
   return separator === 0 ? '/' : path.slice(0, separator)
 }
 
+function rememberCurrentWorkspace() {
+  if (runtime.libraryRoot) saveLibraryWorkspace(runtime.libraryRoot, {
+    tabs: tabs.paths(), activeIndex: tabs.activeIndex, expanded: getState().expandedDirs, home: session.showHome === true,
+  })
+}
+
 type OpenLibraryOptions = { restoreSession?: boolean }
 function openLibrary(root: string, options?: OpenLibraryOptions): Promise<boolean> {
   return withLibraryLoading(() => serializeNavigation(() => openLibraryNow(root, options)))
@@ -272,7 +286,7 @@ async function openLibraryNow(root: string, options?: OpenLibraryOptions): Promi
       libraryFailure = '当前编辑未能保存，请先保存后再切换书库。'
       return false
     }
-    if (runtime.libraryRoot) saveLibraryWorkspace(runtime.libraryRoot, { tabs: tabs.paths(), activeIndex: tabs.activeIndex, expanded: getState().expandedDirs })
+    rememberCurrentWorkspace()
     const remembered = !options?.restoreSession ? libraryWorkspace(normalized) : undefined
     await sessionSave
     const treeData = await window.mdr.openLibrary(normalized)
@@ -292,7 +306,8 @@ async function openLibraryNow(root: string, options?: OpenLibraryOptions): Promi
     rememberLibrary(normalized, documentCount)
     if (remembered?.tabs.length) {
       tabs.restorePaths(remembered.tabs, remembered.activeIndex)
-      if (tabs.activePath) await openFileNow(tabs.activePath)
+      if (remembered.home) closeFileUi(true)
+      else if (tabs.activePath) await openFileNow(tabs.activePath)
     }
     persistSession()
     applyLayout()
@@ -343,13 +358,77 @@ function cachedText(session: DocSession | null): string | null {
 }
 
 function showDocumentError(title: string, error: unknown) {
+  if (error instanceof ConflictDeferred) return
   const message = error instanceof Error ? error.message : String(error)
   console.error(title, error)
   void window.mdr.confirm({ title, message, okLabel: '知道了' })
 }
 
+async function saveDraftCopy(path: string, text: string, used: Set<string>): Promise<string | null> {
+  const name = path.split('/').pop()!.replace(/\.(md|markdown|mdx)$/i, '') + ' - 副本.md'
+  const target = await window.mdr.saveNewFile(parentDirectory(path), name, 'copy')
+  if (!target) return null
+  if (used.has(target)) throw new Error('请为草稿选择新的副本位置')
+  const conflict = await window.mdr.writeFile(target, text, null)
+  if (conflict) throw new Error('该位置已有文件，请为草稿选择新文件名')
+  return target
+}
+
+async function resolveDraft(tab: DocSession, conflict: SaveConflict) {
+  const active = () => editor.currentPath === tab.path
+  const draft = () => {
+    const text = active() ? editor.getContent() : cachedText(tab)
+    if (text === null) throw new Error('无法读取草稿')
+    return text
+  }
+  const readOriginal = async () => {
+    try { return await window.mdr.readFile(tab.path) }
+    catch (error) { if (await window.mdr.exists(tab.path)) throw error; return null }
+  }
+  await reviewSaveConflict(conflict, draft, async () => {
+    const disk = await readOriginal()
+    if (disk !== draft()) return new SaveConflict(tab.path, disk)
+    if (active()) editor.observeDiskContent(tab.path, disk)
+    tab.diskContent = disk
+    tab.dirty = false
+    renderTabs()
+    return null
+  }, async () => {
+    const text = draft()
+    if (!await saveDraftCopy(tab.path, text, new Set(tabs.paths()))) return false
+    // The draft is safe. Reload the latest original, including changes made while the picker was open.
+    const disk = await readOriginal()
+    if (draft() !== text) throw new Error('已另存副本，当前草稿又有修改，请重新核对')
+    const current = active()
+    if (current && disk !== null) {
+      editor.openFile(tab.path, disk)
+      await renderPreview(previewScroll, preview, disk, tab.path)
+    }
+    tab.dirty = false
+    tab.editorJSON = null
+    tab.diskContent = disk
+    if (disk === null) await removeDeletedDocuments(tab.path)
+    renderTabs()
+    return true
+  }, async reviewed => {
+    if (reviewed.disk === null) throw new Error('原文件已被移除，请另存草稿')
+    if (active()) await editor.saveNow(reviewed)
+    else {
+      const text = draft()
+      await writeDraft(tab.path, text, reviewed.disk)
+      tab.diskContent = text
+      tab.dirty = false
+    }
+  })
+}
+
 async function captureCurrentDocument(): Promise<void> {
-  await editor.saveNow()
+  try { await editor.saveNow() }
+  catch (error) {
+    const tab = editor.currentPath && tabs.get(tabs.indexOf(editor.currentPath))
+    if (!(error instanceof SaveConflict) || !tab) throw error
+    await resolveDraft(tab, error)
+  }
   const path = editor.currentPath
   if (!path) return
   tabs.capturePath(path, editor.exportState(), previewScroll.scrollTop, editor.isDirty())
@@ -357,15 +436,53 @@ async function captureCurrentDocument(): Promise<void> {
   if (session && !editor.isDirty()) session.diskContent = editor.getContent()
 }
 
+async function saveCachedTab(tab: DocSession): Promise<void> {
+  if (!tab.dirty) return
+  const text = cachedText(tab)
+  if (text === null) throw new Error('未保存标签页的内容无法读取，请先回到该标签页保存')
+  if (tab.diskContent === null) throw new Error('无法确认原文件版本，请另存草稿副本')
+  try { await writeDraft(tab.path, text, tab.diskContent) }
+  catch (error) {
+    if (!(error instanceof SaveConflict)) throw error
+    await resolveDraft(tab, error)
+    return
+  }
+  tab.dirty = false
+  tab.diskContent = text
+}
+
 async function saveAllDocuments(): Promise<void> {
   await captureCurrentDocument()
-  for (const session of tabs.all()) {
-    if (!session.dirty || session.path === editor.currentPath) continue
-    const text = cachedText(session)
-    if (text === null) throw new Error('未保存标签页的内容无法读取，请先回到该标签页保存')
-    await window.mdr.writeFile(session.path, text)
-    session.dirty = false
-    session.diskContent = text
+  for (const tab of tabs.all()) if (tab.path !== editor.currentPath) await saveCachedTab(tab)
+}
+
+async function saveDraftCopies(affected: readonly DocSession[]): Promise<boolean> {
+  const used = new Set(tabs.paths())
+  for (const tab of affected) {
+    if (!tab.dirty) continue
+    const text = tab.path === editor.currentPath ? editor.getContent() : cachedText(tab)
+    if (text === null) throw new Error('无法读取未保存的标签，请返回文档后重试')
+    const target = await saveDraftCopy(tab.path, text, used)
+    if (!target) return false
+    used.add(target)
+  }
+  return true
+}
+
+async function saveBeforeLeaving(write: () => Promise<void>, affected: readonly DocSession[]): Promise<boolean> {
+  let copy = false
+  for (;;) {
+    try {
+      if (copy) return await saveDraftCopies(affected)
+      await write()
+      return true
+    } catch (error) {
+      if (error instanceof ConflictDeferred) return false
+      const choice = await window.mdr.resolveSaveFailure(error instanceof Error ? error.message : String(error))
+      if (choice === 'stay') return false
+      if (choice === 'discard') return true
+      copy = choice === 'copy'
+    }
   }
 }
 
@@ -377,9 +494,11 @@ function renderTabs() {
   const paths = tabs.paths()
   paths.forEach((p, i) => {
     const tab = document.createElement('div')
-    tab.className = 'doc-tab' + (i === tabs.activeIndex ? ' active' : '') + (tabs.get(i)?.dirty ? ' dirty' : '')
+    const selected = i === tabs.activeIndex && runtime.currentFile === p
+    tab.className = 'doc-tab' + (selected ? ' active' : '') + (tabs.get(i)?.dirty ? ' dirty' : '')
     tab.setAttribute('role', 'tab')
-    tab.setAttribute('aria-selected', String(i === tabs.activeIndex))
+    tab.setAttribute('aria-selected', String(selected))
+    tab.tabIndex = 0
     const name = document.createElement('span')
     name.className = 'tab-name'
     name.textContent = p.split('/').pop() ?? p
@@ -395,6 +514,9 @@ function renderTabs() {
       void closeTabUi(i)
     })
     tab.addEventListener('click', () => void switchToTab(i))
+    tab.addEventListener('keydown', e => {
+      if (e.target === tab && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); void switchToTab(i) }
+    })
     tab.addEventListener('auxclick', (e) => {
       if (e.button === 1) void closeTabUi(i)
     })
@@ -419,42 +541,41 @@ async function closeTabUi(i: number): Promise<void> {
     const locksEditor = closing.path === editor.currentPath
     if (locksEditor) editor.setMutationLocked(true)
     try {
-      if (closing.path === editor.currentPath) await captureCurrentDocument()
-      else if (closing.dirty) {
-        const text = cachedText(closing)
-        if (text === null) throw new Error('标签页尚未保存，无法关闭')
-        await window.mdr.writeFile(closing.path, text)
-        closing.dirty = false
-      }
-      const next = tabs.close(index)
+      if (!await saveBeforeLeaving(locksEditor ? captureCurrentDocument : () => saveCachedTab(closing), [closing])) return
+      const savedIndex = tabs.indexOf(closing.path)
+      if (savedIndex < 0) return // A removed original was recovered to a separate copy.
+      closing.dirty = false
+      const next = tabs.close(savedIndex)
+      if (locksEditor) editor.clear()
       if (!next) closeFileUi()
-      else await openFileNow(next.path)
+      else if (session.showHome !== true) await openFileNow(next.path)
     } catch (error) { showDocumentError('保存失败，标签页仍保持打开', error) }
     finally { if (locksEditor) editor.setMutationLocked(false) }
   })
 }
 
-/** 回到首页：保存所有未落盘标签，清空标签区，呈现首页 */
+/** 首页保留标签、各自的编辑状态以及稍后要恢复的活动位置。 */
 async function goHomeUi(): Promise<void> {
   await serializeNavigation(async () => {
     const locksEditor = !!editor.currentPath
     if (locksEditor) editor.setMutationLocked(true)
     try {
       await saveAllDocuments()
-      closeFileUi()
+      closeFileUi(true)
     } catch (error) { showDocumentError('保存失败，仍停留在当前文档', error) }
     finally { if (locksEditor) editor.setMutationLocked(false) }
   })
 }
 
 /** 清空文档区 UI（所有标签已关或书库关闭时） */
-function closeFileUi() {
+function closeFileUi(keepTabs = false) {
   if (renderTimer) { clearTimeout(renderTimer); renderTimer = null }
   if (scrollSaveTimer) { clearTimeout(scrollSaveTimer); scrollSaveTimer = null }
-  if (tabs.count) {
+  if (!keepTabs && tabs.count) {
     tabs.restorePaths([], -1)
   }
   runtime.currentFile = null
+  session.showHome = keepTabs && tabs.count > 0
   session.lastFile = null
   persistSession()
   void window.mdr.setWindowFile(null)
@@ -462,13 +583,14 @@ function closeFileUi() {
   tree.markSelected(null)
   editor.clear()
   clearPreview(preview)
-  outlineNav.innerHTML = ''
+  outline.clear()
   fileTitle.textContent = ''
   document.title = '墨页 · Inkleaf'
   saveStateEl.textContent = ''
   updateBreadcrumb()
   void refreshBacklinks(null)
   applyLayout()
+  renderTabs()
 }
 
 type OpenDocumentOptions = { line?: number; newTab?: boolean; anchor?: string }
@@ -502,6 +624,11 @@ async function openFileNow(path: string, opts?: OpenDocumentOptions): Promise<bo
     try {
       diskContent = await window.mdr.readFile(path)
     } catch (error) {
+      if (existing?.dirty) {
+        if (await window.mdr.exists(path)) throw error
+        await resolveDraft(existing, new SaveConflict(path, null))
+        return false
+      }
       const s = getState()
       s.recent = s.recent.filter(value => value !== path)
       saveState()
@@ -517,18 +644,15 @@ async function openFileNow(path: string, opts?: OpenDocumentOptions): Promise<bo
       return false
     }
     const text = cachedText(existing)
-    if (existing?.dirty && existing.diskContent !== null && existing.diskContent !== diskContent) {
-      const proceed = await window.mdr.confirm({ title: '文件在外部发生变化', message: '该标签页仍有未保存编辑。继续会保留这些编辑，请核对内容后再保存；保存会覆盖外部版本。', okLabel: '继续编辑' })
-      if (!proceed) return false
-    }
     // Reading the target or answering a conflict dialog can take time; flush any
     // input made in the current document during that wait before changing views.
     await captureCurrentDocument()
     const restored = !!existing?.editorJSON && (existing.dirty || !existing.stale && text === diskContent)
-    const sess = tabs.activate(path, { newTab: opts?.newTab })
+    const sess = tabs.activate(path, { newTab: opts?.newTab || session.showHome === true })
     if (renderTimer) { clearTimeout(renderTimer); renderTimer = null }
     if (scrollSaveTimer) { clearTimeout(scrollSaveTimer); scrollSaveTimer = null }
     runtime.currentFile = path
+    session.showHome = false
     session.lastFile = path
     session.recentFiles = [path, ...(Array.isArray(session.recentFiles) ? (session.recentFiles as string[]) : []).filter((x) => x !== path)].slice(0, 10)
     persistSession()
@@ -537,21 +661,23 @@ async function openFileNow(path: string, opts?: OpenDocumentOptions): Promise<bo
     if (restored) {
       const wasDirty = sess.dirty
       editor.setPath(path)
-      try { editor.loadState(sess.editorJSON) }
-      catch { editor.openFile(path, wasDirty && text !== null ? text : diskContent) }
+      const base = wasDirty ? sess.diskContent ?? diskContent : diskContent
+      try { editor.loadState(sess.editorJSON, base) }
+      catch { editor.openFile(path, wasDirty && text !== null ? text : diskContent, base) }
       editor.setDirty(wasDirty)
+      if (wasDirty && sess.diskContent !== diskContent) editor.pauseForConflict(new SaveConflict(path, diskContent))
     } else editor.openFile(path, diskContent)
-    sess.diskContent = diskContent
+    if (!sess.dirty) sess.diskContent = diskContent
     sess.stale = false
     const name = path.split('/').pop() ?? path
     fileTitle.textContent = name
     document.title = `${name} — 墨页 · Inkleaf`
     await renderPreview(previewScroll, preview, editor.getContent(), path)
-    updateActiveHeading(preview, outlineNav)
     const saved = restored ? sess.scrollY : getState().scrollByPath[path]
     const line = opts?.line ?? (opts?.anchor ? findHeadingLine(path, opts.anchor) : undefined)
     if (line) jumpToLine(line)
     else previewScroll.scrollTop = saved ?? 0
+    outline.updateActiveHeading()
     tabs.capturePath(path, editor.exportState(), previewScroll.scrollTop, editor.isDirty())
     const s = getState()
     s.recent = [path, ...s.recent.filter((x) => x !== path)].slice(0, 10)
@@ -569,11 +695,21 @@ async function openFileNow(path: string, opts?: OpenDocumentOptions): Promise<bo
 }
 
 /** 外部删除/关闭书库：从 tab 集中管理角度清理当前文档 */
-async function removeDeletedDocuments(path: string, directory = false): Promise<void> {
+async function removeDeletedDocuments(path: string, directory = false, keepDirty = false): Promise<void> {
+  const folds = getState().foldedHeadingsByPath
+  const removed = Object.keys(folds).filter(p => p === path || directory && p.startsWith(path + '/'))
+  if (removed.length) {
+    for (const key of removed) delete folds[key]
+    saveState()
+  }
   const current = editor.currentPath
   const removesCurrent = current === path || !!current && directory && current.startsWith(path + '/')
-  const next = tabs.removePath(path, directory)
-  if (!removesCurrent) return
+  const next = tabs.removePath(path, directory, keepDirty)
+  if (!removesCurrent || !current) return
+  if (keepDirty && editor.isDirty()) {
+    editor.observeDiskContent(current, null)
+    return
+  }
   // Never autosave a document back to a path that has just been deleted.
   editor.clear()
   runtime.currentFile = null
@@ -773,6 +909,28 @@ function jumpToLine(line: number) {
   editor.scrollToLine(line)
 }
 
+let positionSearchPanes = (position: () => void) => position()
+
+async function openSearchResult(hit: SearchMatch, newTab = false) {
+  if (!await openFile(hit.path, { newTab, line: hit.range ? undefined : hit.line })) return
+  if (!hit.range || editor.currentPath !== hit.path || !editor.view) return
+  const view = editor.view, doc = view.state.doc
+  try {
+    await verifySearchRevision(doc.toString(), hit.range.revision)
+    if (editor.currentPath !== hit.path) return
+    if (view.state.doc !== doc) throw new Error('文档自搜索后已有修改，请重新搜索。')
+    if (!getState().collapsed.preview) {
+      if (renderTimer) { clearTimeout(renderTimer); renderTimer = null }
+      await ensurePreview(previewScroll, preview, editor.getContent(), hit.path)
+    }
+    if (editor.currentPath !== hit.path) return
+    if (view.state.doc !== doc) throw new Error('文档自搜索后已有修改，请重新搜索。')
+    positionSearchPanes(() => revealSearchResult(hit, view, preview, previewScroll, () => {
+      if (getState().collapsed.editor) togglePane('editor')
+    }))
+  } catch (error) { showDocumentError('无法定位搜索结果', error) }
+}
+
 function applyFontScale(scale: number) {
   const s = getState()
   s.fontScale = Math.min(1.6, Math.max(0.8, Math.round(scale * 100) / 100))
@@ -790,7 +948,8 @@ function paletteOpts(newTab = false) {
     searchText: (q: string, isRegex?: boolean) => window.mdr.searchText(q, isRegex),
     recent: () => getState().recent,
     libraryRoot: () => runtime.libraryRoot,
-    onOpenFile: (p: string, line?: number) => void openFile(p, { line, newTab }),
+    onOpenFile: (p: string) => void openFile(p, { newTab }),
+    onOpenHit: (hit: SearchMatch) => void openSearchResult(hit, newTab),
   }
 }
 
@@ -799,25 +958,48 @@ function openPaletteFor(mode: 'files' | 'search', newTab = false) {
   openPalette(mode, paletteOpts(newTab))
 }
 
-async function exportTo(kind: 'pdf' | 'html', target: string) {
-  console.log('[export] start', kind, target, 'file:', runtime.currentFile)
-  if (!runtime.currentFile) return
+let exporting = false
+async function exportTo(kind: 'pdf' | 'html', target: string, file = runtime.currentFile) {
+  if (!file || exporting) return
+  if (runtime.currentFile !== file) {
+    showDocumentError('导出已取消', '文档已切换，请重新选择要导出的文档。')
+    return
+  }
+  exporting = true
+  const text = editor.getContent()
+  const checkDocument = () => {
+    if (runtime.currentFile !== file || editor.getContent() !== text) throw new Error('文档已切换或正文已更改，请重新导出。')
+  }
+  const status = element('span', '正在准备导出…')
+  status.setAttribute('role', 'status')
+  $('#statusbar').append(status)
   try {
-    const name = (runtime.currentFile.split('/').pop() ?? 'export').replace(/\.(md|markdown|mdx)$/i, '')
-    const html = await buildStandaloneHtml(preview, name)
-    console.log('[export] html built, length:', html.length)
+    if (renderTimer) { clearTimeout(renderTimer); renderTimer = null }
+    let frame = await snapshotForExport(previewScroll, preview, text, file, false)
+    checkDocument()
+    while (frame.problem) {
+      const choice = await chooseDiagramFallback(frame.problem)
+      if (choice === 'cancel') return
+      checkDocument()
+      if (choice === 'source') break
+      frame = await snapshotForExport(previewScroll, preview, text, file, true)
+      checkDocument()
+    }
+    const name = (file.split('/').pop() ?? 'export').replace(/\.(md|markdown|mdx)$/i, '')
+    const html = await buildStandaloneHtml(frame.snapshot, name)
+    checkDocument()
     if (kind === 'html') {
       await window.mdr.writeFile(target, html)
-      console.log('[export] html written')
-      window.mdr.reveal(target)
     } else {
       const r = await window.mdr.exportPdf(html, target)
-      console.log('[export] pdf result:', JSON.stringify(r))
-      if (r.ok) window.mdr.reveal(target)
-      else void window.mdr.confirm({ title: '导出失败', message: r.error ?? '未知错误', okLabel: '知道了' })
+      if (!r.ok) throw new Error(r.error ?? '无法生成 PDF')
     }
+    window.mdr.reveal(target)
   } catch (err) {
-    console.error('[export] error', err)
+    showDocumentError('导出未完成', err)
+  } finally {
+    status.remove()
+    exporting = false
   }
 }
 
@@ -838,12 +1020,13 @@ async function insertImageFrom(srcOverride?: string) {
 }
 
 async function exportCurrent(kind: 'pdf' | 'html') {
-  if (!runtime.currentFile) return
-  const name = (runtime.currentFile.split('/').pop() ?? 'export').replace(/\.(md|markdown|mdx)$/i, '')
+  const file = runtime.currentFile
+  if (!file || exporting) return
+  const name = (file.split('/').pop() ?? 'export').replace(/\.(md|markdown|mdx)$/i, '')
   const ext = kind === 'pdf' ? 'pdf' : 'html'
   const target = await window.mdr.saveExportPath(`${name}.${ext}`, ext)
   if (!target) return
-  await exportTo(kind, target)
+  await exportTo(kind, target, file)
 }
 
 async function closeLibrary() {
@@ -851,7 +1034,7 @@ async function closeLibrary() {
     editor.setMutationLocked(true)
     try {
       await saveAllDocuments()
-      if (runtime.libraryRoot) saveLibraryWorkspace(runtime.libraryRoot, { tabs: tabs.paths(), activeIndex: tabs.activeIndex, expanded: getState().expandedDirs })
+      rememberCurrentWorkspace()
       await window.mdr.closeLibrary()
       runtime.libraryRoot = null
       session.libraryRoot = null
@@ -874,10 +1057,10 @@ const documentTools: DocumentToolsContext = {
   open: (path, line) => openFile(path, { line }),
   edit: (path, expected, next) => serializeNavigation(async () => {
     if (editor.currentPath !== path || editor.getContent() !== expected) throw new Error('文档已变化，请重新打开工具')
-    await editor.saveNow()
+    await captureCurrentDocument()
     if (editor.currentPath !== path || editor.getContent() !== expected) throw new Error('文档已变化，请重新打开工具')
     editor.replaceContent(next)
-    await editor.saveNow()
+    await captureCurrentDocument()
     await renderPreview(previewScroll, preview, editor.getContent(), path)
   }),
   path: () => runtime.currentFile, root: () => runtime.libraryRoot, content: () => editor.getContent(),
@@ -897,22 +1080,37 @@ const documentTools: DocumentToolsContext = {
   }),
 }
 function openDocumentTools() {
-  const d = toolDialog('创作与知识工具'); d.body.classList.add('tool-menu')
-  d.button('模型连接', () => { d.dialog.close(); openServiceSettings('model') }, d.body)
-  d.button('图表服务', () => { d.dialog.close(); openServiceSettings('diagram') }, d.body)
-  d.button('解释选中文字', () => { d.dialog.close(); runCommand('bundled.ai-chat.explain') }, d.body)
-  d.button('翻译选中文字', () => { d.dialog.close(); runCommand('bundled.translation.translate') }, d.body)
-  d.button('总结选中文字', () => { d.dialog.close(); runCommand('bundled.ai-chat.summarize') }, d.body)
-  d.button('阅读排版', () => { d.dialog.close(); openReadingSettings() }, d.body)
-  d.button('插入正文目录', () => { d.dialog.close(); runCommand('insert-toc') }, d.body).disabled = !runtime.currentFile
-  d.button('每日笔记', () => { d.dialog.close(); openDaily(documentTools) }, d.body).disabled = !runtime.libraryRoot
-  d.button('每日笔记设置', () => { d.dialog.close(); openDaily(documentTools, true) }, d.body)
-  d.button('文档模板', () => { d.dialog.close(); openTemplates(documentTools) }, d.body)
-  d.button('最近书库与切换', () => { d.dialog.close(); openLibraries(openLibrary, openFolderAction) }, d.body)
-  d.button('阅读与写作布局', () => { d.dialog.close(); openLayouts(() => { applyFocusModes(); editor.setTypewriter(getState().typewriter); applyLayout() }) }, d.body)
-  for (const [title, action] of [['文档历史与恢复', () => openHistory(documentTools)], ['文档属性', () => openProperties(documentTools)], ['表格行列与对齐', () => openTable(documentTools)], ['图片尺寸与文字', () => openMedia(documentTools, true)], ['链接文字与地址', () => openMedia(documentTools, false)], ['书库搜索与替换', () => openAdvancedSearch(documentTools)], ['标签批量改名', () => openTagRename(documentTools)]] as const) {
-    d.button(title, () => { d.dialog.close(); action() }, d.body).disabled = ['书库搜索与替换','标签批量改名'].includes(title) ? !runtime.libraryRoot : !runtime.currentFile
+  const d = toolDialog('创作与知识工具')
+  d.body.classList.add('tool-menu')
+  function section(title: string) {
+    const group = element('section')
+    group.append(element('h3', title))
+    d.body.append(group)
+    return group
   }
+  function commands(title: string, ids: string[]) {
+    const group = section(title)
+    for (const id of ids) {
+      const command = getCommand(id)
+      if (!command) continue
+      const label = command.title.replace(/…$/, '')
+      const button = d.button(label, () => { d.dialog.close(); runCommand(id) }, group)
+      button.disabled = command.when ? !command.when() : false
+    }
+  }
+  commands('文档与写作', ['document-history', 'document-properties', 'templates', 'daily-note', 'insert-toc', 'edit-table', 'edit-image', 'edit-link'])
+  commands('书库与工作区', ['advanced-search', 'rename-tag', 'recent-libraries', 'workspace-layouts'])
+  const selections = section('选文工具')
+  const selectionButtons = [
+    ['explain', '解释选中文字', '启用 AI 问询…'],
+    ['translate', '翻译选中文字', '启用划词翻译…'],
+    ['summarize', '总结选中文字', ''],
+  ] as const
+  for (const [action, activeLabel, inactiveLabel] of selectionButtons) {
+    const label = selectionActionEnabled(action) ? activeLabel : inactiveLabel
+    if (label) d.button(label, () => { d.dialog.close(); openSelectionAction(action) }, selections)
+  }
+  commands('设置', ['reading-settings', 'daily-settings', 'model-settings', 'diagram-settings'])
 }
 
 function registerBuiltinCommands() {
@@ -927,7 +1125,7 @@ function registerBuiltinCommands() {
   registerCommand({ id: 'daily-settings', title: '每日笔记设置…', run: () => openDaily(documentTools, true) })
   registerCommand({ id: 'templates', title: '文档模板…', run: () => openTemplates(documentTools) })
   registerCommand({ id: 'rename-tag', title: '标签批量改名…', run: () => openTagRename(documentTools), when: () => !!runtime.libraryRoot })
-  registerCommand({ id: 'advanced-search', title: '书库搜索与替换…', run: () => openAdvancedSearch(documentTools), when: () => !!runtime.libraryRoot })
+  registerCommand({ id: 'advanced-search', title: '书库搜索与替换…', run: () => openAdvancedSearch(documentTools, openSearchResult), when: () => !!runtime.libraryRoot })
   registerCommand({ id: 'document-tools', title: '创作与知识工具…', run: openDocumentTools })
   registerCommand({ id: 'model-settings', title: '模型连接（应用基础能力）…', run: () => openServiceSettings('model') })
   registerCommand({ id: 'diagram-settings', title: '图表服务…', run: () => openServiceSettings('diagram') })
@@ -937,14 +1135,14 @@ function registerBuiltinCommands() {
   registerCommand({ id: 'open-file', title: '打开文件…', run: () => void openFileAction() })
   registerCommand({ id: 'open-folder', title: '打开文件夹…', run: () => void openFolderAction() })
   registerCommand({ id: 'new-file', title: '新建文件', run: () => void newFileAction() })
-  registerCommand({ id: 'save', title: '保存', run: () => void saveAllDocuments().catch(error => showDocumentError('保存失败', error)) })
+  registerCommand({ id: 'save', title: '保存', run: () => void serializeNavigation(saveAllDocuments).catch(error => showDocumentError('保存失败', error)) })
   registerCommand({ id: 'close-library', title: '关闭书库', run: () => void closeLibrary() })
   registerCommand({ id: 'new-tab', title: '新标签页打开文件…', run: () => openPaletteFor('files', true), when: () => !!runtime.libraryRoot })
   registerCommand({ id: 'close-tab', title: '关闭标签页', run: () => void closeTabUi(tabs.activeIndex), when: () => tabs.count > 0 })
   registerCommand({ id: 'go-home', title: '回到首页', run: () => void goHomeUi(), when: () => tabs.count > 0 || !!runtime.currentFile })
   registerCommand({ id: 'quick-switch', title: '快速切换文件', run: () => openPaletteFor('files'), when: () => !!runtime.libraryRoot })
   registerCommand({ id: 'plugins', title: '插件中心…', run: () => openPluginCenter() })
-  registerCommand({ id: 'search', title: '在书库中搜索', run: () => openAdvancedSearch(documentTools), when: () => !!runtime.libraryRoot })
+  registerCommand({ id: 'search', title: '在书库中搜索', run: () => openAdvancedSearch(documentTools, openSearchResult), when: () => !!runtime.libraryRoot })
   registerCommand({ id: 'export-pdf', title: '导出为 PDF…', run: () => void exportCurrent('pdf'), when: () => !!runtime.currentFile })
   registerCommand({ id: 'export-html', title: '导出为 HTML…', run: () => void exportCurrent('html'), when: () => !!runtime.currentFile })
   registerCommand({ id: 'insert-image', title: '插入图片…', run: () => void insertImageFrom(), when: () => !!runtime.currentFile })
@@ -974,10 +1172,32 @@ function registerBuiltinCommands() {
   registerCommand({ id: 'toggle-typewriter', title: '打字机滚动', run: () => { toggleTypewriter(); editor.setTypewriter(getState().typewriter) } })
 }
 
+function setupAppSettings() {
+  const trigger = $('#btn-settings'), popover = $('#app-settings')
+  const theme = document.querySelector<HTMLSelectElement>('#theme-choice')!
+  const align = () => {
+    const anchor = trigger.getBoundingClientRect()
+    popover.style.top = `${anchor.bottom + 6}px`
+    popover.style.right = `${Math.max(10, window.innerWidth - anchor.right)}px`
+  }
+  popover.addEventListener('beforetoggle', align)
+  window.addEventListener('resize', () => { if (popover.matches(':popover-open')) align() })
+  theme.value = getState().theme
+  theme.onchange = () => setTheme(theme.value as ThemePref)
+  onThemeChange(() => { theme.value = getState().theme })
+  const open = (section: 'model' | 'diagram') => {
+    popover.hidePopover()
+    trigger.focus()
+    void openServiceSettings(section)
+  }
+  $('#btn-model-settings').onclick = () => open('model')
+  $('#btn-diagram-settings').onclick = () => open('diagram')
+}
+
 function setupActions() {
   for (const id of ['library-switch', 'empty-switch-library', 'home-switch-library']) $('#'+id).addEventListener('click', () => openLibraries(openLibrary, openFolderAction))
-  $('#btn-ai-reader').addEventListener('click', () => { if (!runCommand('bundled.ai-chat.explain')) openPluginCenter() })
-  $('#btn-model-settings').addEventListener('click', () => openServiceSettings('model'))
+  $('#btn-ai-reader').addEventListener('click', () => openSelectionAction('explain'))
+  setupAppSettings()
   $('#btn-reading-settings').addEventListener('click', openReadingSettings)
   applyReadingSettings()
   $('#btn-tools').addEventListener('click', openDocumentTools)
@@ -996,7 +1216,7 @@ function setupActions() {
   $('#btn-toggle-editor').addEventListener('click', () => runCommand('toggle-editor'))
   $('#btn-toggle-preview').addEventListener('click', () => runCommand('toggle-preview'))
   $('#btn-toggle-outline').addEventListener('click', () => runCommand('toggle-outline'))
-  $('#btn-theme').addEventListener('click', () => cycleTheme())
+  $('#save-retry').addEventListener('click', () => runCommand('save'))
 
   // 菜单 / Dock 菜单动作 → 命令注册表；open-path:<path> 为系统文件打开的专用通道
   window.mdr.onMenu((action) => {
@@ -1016,13 +1236,18 @@ function setupEditorCallbacks() {
     renderTabs()
     saveStateEl.textContent = d ? '● 未保存' : '已保存'
     saveStateEl.classList.toggle('dirty', d)
+    saveStateEl.classList.remove('failed')
+    $('#save-retry').hidden = true
     const name = runtime.currentFile?.split('/').pop() ?? ''
     document.title = `${d ? '● ' : ''}${name} — 墨页 · Inkleaf`
     void window.mdr.setWindowEdited(d && !!runtime.currentFile)
   }
-  editor.onSaveError = () => {
-    saveStateEl.textContent = '● 保存失败，编辑仍已保留'
-    saveStateEl.classList.add('dirty')
+  editor.onSaveError = (error) => {
+    const conflict = error instanceof SaveConflict
+    saveStateEl.textContent = conflict ? '● 文件发生变化，自动保存已暂停' : '● 保存失败，编辑仍已保留'
+    $('#save-retry').textContent = conflict ? '处理冲突…' : '重试保存'
+    saveStateEl.classList.add('failed')
+    $('#save-retry').hidden = false
     renderTabs()
   }
   editor.onStatsChange = (s) => {
@@ -1041,10 +1266,13 @@ function setupEditorCallbacks() {
 }
 
 function setupPreviewScroll() {
+  const observer = new ResizeObserver(() => outline.updateActiveHeading())
+  observer.observe(previewScroll)
+  observer.observe(preview)
   previewScroll.addEventListener(
     'scroll',
     () => {
-      updateActiveHeading(preview, outlineNav)
+      outline.updateActiveHeading()
       if (runtime.currentFile) {
         if (scrollSaveTimer) clearTimeout(scrollSaveTimer)
         scrollSaveTimer = window.setTimeout(() => {
@@ -1072,18 +1300,18 @@ function setupFsWatch() {
         if (runtime.libraryRoot) await tree.refresh()
         for (const event of pending) {
           if (event.event === 'unlink' || event.event === 'unlinkDir') {
-            await removeDeletedDocuments(event.path, event.event === 'unlinkDir')
+            await removeDeletedDocuments(event.path, event.event === 'unlinkDir', true)
             continue
           }
-          if (event.event !== 'change') continue
+          if (event.event !== 'change' && event.event !== 'add') continue
           const tab = tabs.get(tabs.indexOf(event.path))
           if (!tab) continue
-          if (editor.lastSavedPath === event.path && Date.now() - editor.lastSavedAt < 2000) continue
-          tabs.invalidate(event.path)
-          if (editor.currentPath !== event.path || editor.isDirty()) continue
+          if (editor.currentPath !== event.path) { tabs.invalidate(event.path); continue }
           try {
             const content = await window.mdr.readFile(event.path)
-            if (editor.currentPath !== event.path || editor.isDirty()) continue
+            if (editor.currentPath !== event.path) continue
+            if (editor.isDirty()) { editor.observeDiskContent(event.path, content); continue }
+            if (editor.getContent() === content) continue
             const scroll = previewScroll.scrollTop
             editor.openFile(event.path, content)
             tab.diskContent = content
@@ -1128,12 +1356,14 @@ async function boot() {
   setupTooltips()
   onPreviewRendered((container, path) => {
     if (container !== preview || path !== runtime.currentFile) return
-    buildOutline(preview, outlineNav)
-    updateActiveHeading(preview, outlineNav)
+    outline.build(path)
   })
   // 内置插件立即激活；外部插件通过沙箱声明注册。
   registerCalloutPlugin()
-  registerModelPlugin(documentTools)
+  registerModelPlugin(documentTools, () => {
+    const view = editor.view
+    if (view && !view.state.selection.main.empty) view.dispatch({ selection: { anchor: view.state.selection.main.head } })
+  })
   registerDiagramPlugins(() => { if (runtime.currentFile) void renderPreview(previewScroll, preview, editor.getContent(), runtime.currentFile) })
   void bootPlugins()
   setupPluginCenter()
@@ -1231,7 +1461,7 @@ async function boot() {
   attachEditorResizer()
   window.addEventListener('resize', applyLayout)
 
-  setupSync(editor, previewScroll, () => {
+  positionSearchPanes = setupSync(editor, previewScroll, () => {
     const c = getState().collapsed
     return !c.editor && !c.preview
   })
@@ -1260,10 +1490,18 @@ async function boot() {
       return p === oldPath ? newPath : null
     }
     tabs.rename(oldPath, newPath, isDir)
+    const folds = getState().foldedHeadingsByPath
+    for (const [key, ids] of Object.entries(folds)) {
+      const target = remap(key)
+      if (!target || target === key) continue
+      folds[target] = ids
+      delete folds[key]
+    }
     const cur = runtime.currentFile
     const remapped = remap(cur)
     if (cur && remapped) {
       runtime.currentFile = remapped
+      outline.build(remapped)
       editor.setPath(remapped)
       session.lastFile = remapped
       persistSession()
@@ -1316,6 +1554,7 @@ async function boot() {
   const savedTabs = Array.isArray(session.tabs) ? (session.tabs as string[]).filter((t) => typeof t === 'string') : []
   const savedActiveIndex = typeof session.activeIndex === 'number' ? session.activeIndex : savedTabs.length - 1
   const savedLastFile = session.lastFile
+  const savedHome = session.showHome === true
   let restoredLibrary = true
   if (typeof savedRoot === 'string' && savedRoot) {
     restoredLibrary = await openLibrary(savedRoot, { restoreSession: true })
@@ -1324,7 +1563,8 @@ async function boot() {
   if (restoredLibrary && savedTabs.length) {
     tabs.restorePaths(savedTabs, savedActiveIndex)
     const activePath = tabs.activePath
-    if (activePath) await openFile(activePath)
+    if (savedHome) closeFileUi(true)
+    else if (activePath) await openFile(activePath)
   } else if (restoredLibrary) {
     if (typeof savedLastFile === 'string' && savedLastFile) {
       await openFile(savedLastFile)
@@ -1333,9 +1573,30 @@ async function boot() {
   window.mdr.rendererReady()
 }
 
-window.addEventListener('beforeunload', () => {
-  if (runtime.libraryRoot) saveLibraryWorkspace(runtime.libraryRoot, { tabs: tabs.paths(), activeIndex: tabs.activeIndex, expanded: getState().expandedDirs })
-  void editor.saveNow().catch(error => console.error('Save during close failed', error))
-})
+if (window.mdr.onPrepareUnload) {
+  let approved = false
+  window.mdr.onPrepareUnload(() => {
+    const prepared = serializeNavigation(async () => {
+      editor.setMutationLocked(true)
+      try {
+        if (!await saveBeforeLeaving(saveAllDocuments, tabs.all())) return false
+        // The document decision is complete even if local workspace preferences are unreadable.
+        try { rememberCurrentWorkspace() }
+        catch (error) { console.warn('Could not persist the library layout during close', error) }
+        await sessionSave
+        approved = true
+        return true
+      } finally {
+        if (!approved) editor.setMutationLocked(false)
+      }
+    })
+    // Keep queued navigation from opening a different document between approval and native unload.
+    navigation = prepared.then(allow => allow ? new Promise<void>(() => {}) : undefined, () => {})
+    return prepared
+  })
+  window.addEventListener('beforeunload', event => {
+    if (!approved) { event.preventDefault(); event.returnValue = '' }
+  })
+}
 
 void boot()

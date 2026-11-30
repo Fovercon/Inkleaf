@@ -6,6 +6,7 @@ import { comparePluginVersions, type CatalogState, type CatalogEntry, type Plugi
 import MarkdownIt from 'markdown-it'
 import DOMPurify from 'dompurify'
 import { calloutMarkdown } from './bundled-callout'
+import { renderGraphvizExample } from './diagrams'
 
 const STATE_LABEL: Record<PluginSnapshot['state'], string> = { registered: '待启用', activating: '启用中', active: '运行中', disabled: '已停用', error: '出错' }
 const PERMISSION_LABEL: Record<string, string> = { commands: '提供命令', render: '处理文档预览', model: '使用共用模型连接' }
@@ -61,9 +62,14 @@ async function action(message: string, work: () => Promise<string | void>): Prom
 function checkActivation(id: string, ok: boolean) {
   if (!ok) throw Error(pluginSnapshot().find(p => p.id === id)?.message ?? '插件未能启用，请重试')
 }
-export function openPluginCenter(): void {
+export function openPluginCenter(pluginId?: string): void {
   if (!overlay()) return
   if (!visible()) returnFocus = document.activeElement as HTMLElement | null
+  if (pluginId) {
+    view = 'installed'; selected = pluginId; tab = 'about'
+    ;(document.getElementById('pc-search') as HTMLInputElement).value = ''
+    ;(document.getElementById('pc-category') as HTMLSelectElement).value = ''
+  }
   if (!subscribed) { onPluginStateChange(renderPlugins); subscribed = true }
   overlay()!.classList.add('visible'); renderPlugins()
   document.querySelector<HTMLElement>('.pc-close')?.focus()
@@ -72,6 +78,12 @@ export function openPluginCenter(): void {
     catalog = await window.mdr.pluginsCatalog()
     updateCategories()
     return catalog.warning ?? '启停选择自动保存。安装前可在详情中了解用法与权限。'
+  }).then(() => {
+    if (pluginId && visible() && selected === pluginId) {
+      const toggle = document.querySelector<HTMLButtonElement>('.pc-card.selected [data-action="toggle"]')
+      toggle?.scrollIntoView({ block: 'nearest' })
+      toggle?.focus()
+    }
   })
 }
 export function closePluginCenter(): void { overlay()?.classList.remove('visible'); if (returnFocus?.isConnected) returnFocus.focus() }
@@ -180,6 +192,13 @@ function renderDetail() {
     <div class="pc-detail-tabs" role="tablist" aria-label="插件详情栏目">${([['about', '介绍'], ['examples', '使用示例'], ['versions', '版本记录']] as const).map(([key, label]) => `<button id="pc-tab-${key}" role="tab" aria-selected="${tab === key}" aria-controls="pc-detail-content" tabindex="${tab === key ? 0 : -1}" data-tab="${key}">${label}</button>`).join('')}</div>
     <div id="pc-detail-content" role="tabpanel" aria-labelledby="pc-tab-${tab}">${tab === 'about' ? `<h3>如何使用</h3><p class="pc-usage">${e(d.usage || '作者尚未提供使用说明。启用后可使用插件提供的预览扩展或命令。')}</p><h3>权限说明</h3><p>${info.permissions.includes('render') ? '处理文档预览：插件能接收渲染后的文档内容并返回显示结果。' : ''}${info.permissions.includes('commands') ? ' 提供命令：插件可以向命令面板添加操作。' : ''}${info.permissions.length ? '' : '此插件未声明额外权限。'}</p><p class="pc-meta">外部插件在隔离环境运行。安装完成后由你选择是否启用。</p>` : tab === 'versions' ? versions.length ? versions.map(v => `<article class="pc-version"><h3>v${e(v.version)}</h3><p>${e(v.notes)}</p></article>`).join('') : '<p class="pc-empty">作者尚未提供版本记录。</p>' : examples.length ? examples.map((x, index) => `<article class="pc-example"><div><h3>${e(x.title)}</h3><button class="pc-btn" data-copy="${index}">复制写法</button></div><pre><code>${e(x.markdown.slice(0, 12000))}</code></pre><div class="pc-example-preview md-preview">${DOMPurify.sanitize(exampleMd.render(x.markdown.slice(0, 12000)), { ADD_ATTR: ['data-callout-title'], FORBID_TAGS: ['img', 'iframe', 'video', 'audio', 'source', 'style'] })}</div></article>`).join('') : '<p class="pc-empty">此插件无需特殊语法，启用后自动生效。作者未提供可复制示例。</p>'}</div>`
   host.scrollTop = oldScroll
+  if (tab === 'examples' && p?.bundled) {
+    for (const preview of host.querySelectorAll<HTMLElement>('.pc-example-preview')) {
+      const dot = preview.querySelector('code.language-dot, code.language-graphviz')
+      if (p.id === 'bundled.graphviz' && dot) void renderGraphvizExample(preview, dot.textContent ?? '')
+      if (p.id === 'bundled.plantuml') preview.textContent = '复制示例到文档中，可通过已配置的 PlantUML 服务查看图表。'
+    }
+  }
   host.querySelectorAll<HTMLAnchorElement>('.pc-example-preview a').forEach(a => a.addEventListener('click', event => event.preventDefault()))
   host.querySelectorAll<HTMLButtonElement>('[data-tab]').forEach(btn => {
     btn.addEventListener('click', () => { tab = btn.dataset.tab as DetailTab; renderDetail(); document.getElementById('pc-tab-' + tab)?.focus() })
@@ -201,7 +220,7 @@ function renderDetail() {
   }))
 }
 export function setupPluginCenter(): void {
-  document.getElementById('btn-plugins')?.addEventListener('click', openPluginCenter)
+  document.getElementById('btn-plugins')?.addEventListener('click', () => openPluginCenter())
   document.querySelector('.pc-close')?.addEventListener('click', closePluginCenter)
   overlay()?.addEventListener('click', event => { if (event.target === event.currentTarget) closePluginCenter() })
   document.querySelectorAll<HTMLButtonElement>('[data-view]').forEach(btn => btn.addEventListener('click', () => { view = btn.dataset.view as View; selected = ''; tab = 'about'; renderPlugins() }))

@@ -31,6 +31,31 @@ test('literal punctuation and zero-width matches work; pathological regex termin
   assert.equal((await matchDocuments(files,{query:'[a].'})).report.total,1)
   await assert.rejects(matchDocuments([{path:'x',content:'a'.repeat(5000)+'!'}], {query:'^(a+)+$',regex:true}, undefined, 100), /超时/)
 })
+
+test('search snippets identify individual occurrences and preserve UTF-16 source ranges', async () => {
+  const content = '引言\r\n' + '叶'.repeat(400) + '目标 甲 目标\r\nEND'
+  const hits = (await matchDocuments([{ path: 'a', content }], { query: '目.' , regex: true })).report.matches
+  assert.equal(hits.length, 2)
+  assert.deepEqual(hits.map(hit => hit.line), [2, 2])
+  assert.deepEqual(hits.map(hit => hit.range!.column), [401, 406])
+  for (const hit of hits) {
+    const { from, to, snippetFrom } = hit.range!
+    assert.equal(hit.text.slice(from - snippetFrom, to - snippetFrom), '目标')
+    assert.equal(content.slice(from, to), '目标')
+    assert.ok(hit.text.length < 100)
+  }
+  const spanning = (await matchDocuments([{ path: 'a', content }], { query: '目标\\r\\nEND', regex: true })).report.matches[0]
+  assert.equal(content.slice(spanning.range!.from, spanning.range!.to), '目标\r\nEND')
+  assert.equal(content.replace(/\r\n/g, '\n').slice(spanning.range!.editorFrom, spanning.range!.editorTo), '目标\nEND')
+  const mixed = 'a\r\nb\nc\rd 🎯'
+  const emoji = (await matchDocuments([{ path: 'a', content: mixed }], { query: '🎯' })).report.matches[0]
+  assert.deepEqual([emoji.line, emoji.range!.column], [4, 3])
+  assert.equal(mixed.replace(/\r\n?/g, '\n').slice(emoji.range!.editorFrom, emoji.range!.editorTo), '🎯')
+  const zero = (await matchDocuments([{ path: 'a', content }], { query: '(?=END)', regex: true })).report.matches[0]
+  assert.equal(zero.line, 3); assert.equal(zero.range!.column, 1); assert.equal(zero.range!.from, zero.range!.to)
+  const filtered = (await matchDocuments([{ path: 'a', content }], { query: '' })).report.matches[0]
+  assert.equal(filtered.range, undefined)
+})
 test('preview cancellation, selection, snapshots, all-file preflight and stale library guards', async t => {
   const { service, a, b, history, switch: switchRoot } = await fixture(t)
   const first = await service.preview({query:'cat'}, 'dog'), before = await fs.readFile(a,'utf8')

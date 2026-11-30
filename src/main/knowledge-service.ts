@@ -12,21 +12,45 @@ export function matchDocuments(files: { path: string; content: string }[], optio
   if (replacement !== undefined && (!options.query || typeof replacement !== 'string' || replacement.length > 100000)) return Promise.reject(new Error('替换需要非空查询，替换文本不能超过 100000 字符'))
   const source = String.raw`
     const { parentPort, workerData: { files, options: o, replacement } } = require('node:worker_threads');
+    const { createHash } = require('node:crypto');
     try {
       let pattern = o.regex ? o.query : o.query.replace(/[.*+?^$\{\}()|[\]\\]/g, '\\$&');
       if (o.wholeWord) pattern = '(?<![\\p{L}\\p{N}_])(?:' + pattern + ')(?![\\p{L}\\p{N}_])';
       const re = new RegExp(pattern, 'gu' + (o.caseSensitive ? '' : 'i'));
       const report = { matches: [], total: 0, files: 0, truncated: false }, changes = [];
       for (const f of files) {
-        let count = 0, line = 1, last = 0;
+        let count = 0, line = 1, last = 0, lineStart = 0, revision;
         if (!o.query) { if(report.matches.length<1000) report.matches.push({path:f.path,line:1,text:f.content.split(/\r?\n/)[0].slice(0,200)}); else report.truncated=true; report.files++; continue }
+        const editorText = f.content.replace(/\r\n?/g, '\n');
+        let nextCRLF = f.content.indexOf('\r\n'), skipped = 0;
+        function editorOffset(offset) {
+          while (nextCRLF >= 0 && nextCRLF < offset) {
+            skipped++; nextCRLF = f.content.indexOf('\r\n', nextCRLF + 2);
+          }
+          return offset - skipped;
+        }
         for (const m of f.content.matchAll(re)) {
           count++; report.total++;
           if (count > 100000) throw Error('匹配过多，请缩小查询范围');
           if (report.matches.length < 1000) {
-            line += (f.content.slice(last,m.index).match(/\n/g)||[]).length; last=m.index;
-            const start=f.content.lastIndexOf('\n',Math.max(0,m.index-1))+1, end=f.content.indexOf('\n',m.index);
-            report.matches.push({path:f.path,line,text:f.content.slice(start,end<0?undefined:end).slice(0,300)});
+            const from = m.index, to = from + m[0].length;
+            const editorFrom = editorOffset(from), editorTo = editorOffset(to);
+            const between = editorText.slice(last, editorFrom);
+            const newline = between.lastIndexOf('\n');
+            if (newline >= 0) {
+              line += between.match(/\n/g).length;
+              lineStart = last + newline + 1;
+            }
+            last = editorFrom;
+            const column = editorFrom - lineStart + 1;
+            let snippetFrom = from - Math.min(column - 1, 24);
+            if (snippetFrom > 0 && /[\uDC00-\uDFFF]/.test(f.content[snippetFrom])) snippetFrom--;
+            const tail = f.content.slice(to, to + 40).split(/[\r\n]/, 1)[0];
+            let snippetEnd = Math.min(from + 120, to + tail.length);
+            if (snippetEnd < f.content.length && /[\uDC00-\uDFFF]/.test(f.content[snippetEnd])) snippetEnd++;
+            revision ??= createHash('sha256').update(editorText).digest('hex');
+            report.matches.push({path:f.path,line,text:f.content.slice(snippetFrom,snippetEnd),
+              range:{from,to,column,snippetFrom,editorFrom,editorTo,revision}});
           } else report.truncated=true;
         }
         if (count) report.files++;

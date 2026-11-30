@@ -1,5 +1,7 @@
 const assert = require('node:assert/strict')
 const { app, BrowserWindow, ipcMain } = require('electron')
+const path = require('node:path')
+const { guardDocumentWindow, reloadDocumentWindow } = require(path.join(path.dirname(process.argv[2]), 'document-window.cjs'))
 app.setPath('userData', process.argv[4])
 app.on('window-all-closed', () => {})
 const ROOT = '/doc-session-fixture'
@@ -12,7 +14,12 @@ const contextFor = event => {
 }
 ipcMain.handle('doc-regression:session', event => contextFor(event).session)
 ipcMain.handle('doc-regression:setSession', (event, session) => { contextFor(event).session = session })
-ipcMain.handle('doc-regression:files', event => [...contextFor(event).files.keys()])
+ipcMain.handle('doc-regression:files', async event => {
+  const context = contextFor(event)
+  const wait = context.pauseFileList
+  if (wait) { context.pauseFileList = null; await wait }
+  return [...context.files.keys()]
+})
 ipcMain.handle('doc-regression:tree', event => {
   const context = contextFor(event)
   return context.closedLibrary ? [] : [...context.files.keys()].map(path => ({ path, name: path.split('/').pop(), type: 'file' }))
@@ -25,15 +32,17 @@ ipcMain.handle('doc-regression:read', async (event, path) => {
   if (!context.files.has(path)) throw Error('Missing file: ' + path)
   return context.files.get(path)
 })
-ipcMain.handle('doc-regression:write', async (event, path, content) => {
+ipcMain.handle('doc-regression:write', async (event, path, content, expected) => {
   const context = contextFor(event)
   context.attempts.push({ path, content })
-  if (context.failWrites) throw Error('disk full')
+  if (context.failWrites && path !== context.copyTarget) throw Error('disk full')
   if (context.pauseWrite) {
     const gate = context.pauseWrite
     context.pauseWrite = null
     await gate
   }
+  const disk = context.files.get(path) ?? null
+  if (expected !== undefined && expected !== disk) return { disk }
   context.writes.push({ path, content })
   context.files.set(path, content)
 })
@@ -58,8 +67,15 @@ ipcMain.handle('doc-regression:exists', (event, path) => contextFor(event).files
 ipcMain.handle('doc-regression:confirm', (event, options) => {
   const context = contextFor(event)
   context.dialogs.push(options)
-  return options.title === '移到废纸篓' ? true : false
+  return options.title === '移到废纸篓'
 })
+ipcMain.handle('doc-regression:saveFailure', (event, detail) => {
+  const context = contextFor(event)
+  context.dialogs.push({ detail })
+  if (context.choice === 'retry') context.failWrites = false
+  return context.choice ?? 'stay'
+})
+ipcMain.handle('doc-regression:savePath', (event, _dir, _name, mode) => mode === 'copy' ? contextFor(event).copyTarget ?? null : null)
 ipcMain.handle('doc-regression:resolve', (event, name) => {
   const paths = [...contextFor(event).files.keys()]
   return paths.find(path => path.split('/').pop().replace(/\.md$/, '') === name) || null
@@ -83,6 +99,8 @@ async function scenario(name, session, exercise, customFiles = []) {
     webPreferences: { preload: process.argv[3], sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false },
   })
   const id = window.webContents.id
+  window.webContents.on('console-message', (_e, level, message) => { if (level >= 3 && message.includes('Uncaught')) console.error(message) })
+  guardDocumentWindow(window)
   const context = {
     session, files: new Map([[A, '# A document\nA ORIGINAL'], [B, '# B document\nB ORIGINAL'], [C, '# C document\nC ORIGINAL'], ...customFiles]),
     reads: [], writes: [], attempts: [], dialogs: [], failWrites: false, pauseWrite: null,
@@ -104,12 +122,225 @@ async function scenario(name, session, exercise, customFiles = []) {
     checks.push(name)
     console.log('DOC_SESSION_CASE PASS ' + name)
   } finally {
-    window.destroy()
+    if (!window.isDestroyed()) window.destroy()
     contexts.delete(id)
   }
 }
 app.whenReady().then(async () => {
   const deadline = setTimeout(() => { console.error('DOC_SESSION_UI FAIL timeout'); app.exit(1) }, 65000)
+  const clickConflict = (window, label) => run(window, `(async () => {
+    const until = performance.now() + 3000
+    for (;;) {
+      const b = Array.from(document.querySelectorAll('dialog[open] button')).find(el => el.textContent === ${JSON.stringify(label)} && !el.disabled)
+      if (b) { b.click(); return }
+      if (performance.now() > until) throw Error('Missing conflict action')
+      await new Promise(r => setTimeout(r, 25))
+    }
+  })()`)
+  await scenario('autosave-conflict-pauses-and-copy-protects-both-during-tab-switch', { libraryRoot: ROOT, lastFile: A }, async (window, context) => {
+    await type(window, ' LOCAL')
+    context.files.set(A, '# External')
+    await delay(window, 2200)
+    assert.equal(context.files.get(A), '# External')
+    assert.equal(await run(window, "document.querySelector('#save-retry').textContent"), '处理冲突…')
+    const attempts = context.attempts.length
+    await type(window, ' LATER'); await delay(window, 2200)
+    assert.equal(context.attempts.length, attempts)
+    const switching = open(window, B, true)
+    await clickConflict(window, '稍后处理')
+    assert.equal(await switching, false); assert.match((await snapshot(window)).content, /LOCAL LATER/)
+    const retry = open(window, B, true)
+    context.copyTarget = ROOT + '/A-copy.md'
+    await clickConflict(window, '另存草稿副本…')
+    assert.equal(await retry, true)
+    assert.match(context.files.get(context.copyTarget), /LOCAL LATER/)
+    assert.equal(context.files.get(A), '# External')
+    await open(window, A); assert.equal((await snapshot(window)).content, '# External')
+  })
+  await scenario('manual-save-compares-again-if-external-version-changes-during-review', { libraryRoot: ROOT, lastFile: A }, async (window, context) => {
+    await type(window, ' LOCAL')
+    context.files.set(A, '# External one')
+    window.webContents.send('doc-regression:menu','save')
+    await delay(window, 100)
+    assert.match(await run(window, "document.querySelector('dialog[open] .tool-diff').textContent"), /External one/)
+    context.files.set(A, '# External two')
+    await clickConflict(window, '将草稿保存到原文件')
+    await delay(window, 80)
+    assert.equal(context.files.get(A), '# External two')
+    assert.match(await run(window, "document.querySelector('dialog[open] .tool-diff').textContent"), /External two/)
+    await clickConflict(window, '将草稿保存到原文件'); await idle(window)
+    assert.match(context.files.get(A), /LOCAL/)
+    assert.equal((await snapshot(window)).dirty, false)
+  })
+  await scenario('externally-removed-dirty-tab-survives-native-close-cancel-and-copy', { libraryRoot: ROOT, lastFile: A }, async (window, context) => {
+    await open(window, B, true)
+    await type(window, ' RESCUE')
+    context.files.delete(B)
+    window.webContents.send('doc-regression:fs', { path: B, event: 'unlink' })
+    await delay(window); await idle(window)
+    assert.match((await snapshot(window)).content, /RESCUE/)
+    window.close(); await clickConflict(window, '稍后处理'); await idle(window)
+    assert.equal(window.isDestroyed(), false)
+    context.copyTarget = ROOT + '/B-rescued.md'
+    const close = run(window, 'window.__docRegression.closeTabUi(1)')
+    await clickConflict(window, '另存草稿副本…'); await close
+    assert.match(context.files.get(context.copyTarget), /RESCUE/); assert.equal(context.files.has(B),false)
+    assert.deepEqual((await snapshot(window)).paths, [A])
+  })
+  await scenario('opening-an-externally-removed-inactive-draft-keeps-buffer-until-copied', { libraryRoot: ROOT, lastFile: A }, async (window, context) => {
+    await open(window, B, true)
+    await run(window, `(() => {
+      const tab = window.__docRegression.tabs.get(0)
+      tab.dirty = true; tab.editorJSON.doc += ' CACHED DRAFT'
+    })()`)
+    context.files.delete(A)
+    const first = open(window, A)
+    await clickConflict(window, '稍后处理'); assert.equal(await first, false)
+    assert.deepEqual((await snapshot(window)).paths, [A, B])
+    context.copyTarget = ROOT + '/A-rescued.md'
+    const second = open(window, A)
+    await clickConflict(window, '另存草稿副本…'); assert.equal(await second, false)
+    assert.deepEqual((await snapshot(window)).paths, [B])
+    assert.match(context.files.get(context.copyTarget), /CACHED DRAFT/)
+    assert.equal(context.files.has(A), false)
+  })
+  await scenario('identical-external-and-local-edits-converge-on-save-or-watch', { libraryRoot: ROOT, lastFile: A }, async (window, context) => {
+    await type(window, ' MATCH')
+    const draft = (await snapshot(window)).content
+    context.files.set(A, draft)
+    await run(window, 'window.__docRegression.saveAllDocuments()')
+    assert.equal((await snapshot(window)).dirty, false)
+    assert.equal(context.writes.length, 0)
+    await type(window, ' AGAIN')
+    context.files.set(A, 'different')
+    window.webContents.send('doc-regression:fs', { path: A, event: 'change' })
+    await delay(window); await idle(window)
+    assert.equal(await run(window, "document.getElementById('save-retry').hidden"), false)
+    context.files.set(A, (await snapshot(window)).content)
+    window.webContents.send('doc-regression:fs', { path: A, event: 'change' })
+    await delay(window); await idle(window)
+    assert.equal((await snapshot(window)).dirty, false)
+    assert.equal(await run(window, "document.getElementById('save-retry').hidden"), true)
+    assert.equal(context.writes.length, 0)
+  })
+  await scenario('atomic-file-recreation-resumes-a-draft-and-refreshes-an-open-conflict', { libraryRoot: ROOT, lastFile: A }, async (window, context) => {
+    const baseline = context.files.get(A)
+    await type(window, ' LOCAL')
+    context.files.delete(A)
+    window.webContents.send('doc-regression:fs', { path: A, event: 'unlink' })
+    await delay(window); await idle(window)
+    context.files.set(A, baseline)
+    window.webContents.send('doc-regression:fs', { path: A, event: 'add' })
+    await delay(window); await idle(window)
+    assert.equal(await run(window, "document.getElementById('save-retry').hidden"), true)
+    await delay(window, 2100)
+    assert.match(context.files.get(A), /LOCAL/)
+    assert.equal((await snapshot(window)).dirty, false)
+    await type(window, ' NEW')
+    context.files.delete(A)
+    window.webContents.send('doc-regression:menu', 'save')
+    await delay(window, 100)
+    assert.match(await run(window, "document.querySelector('dialog[open] .tool-hint').textContent"), /已被移除/)
+    context.files.set(A, 'new external baseline')
+    await clickConflict(window, '重新对比'); await delay(window, 60)
+    assert.match(await run(window, "document.querySelector('dialog[open] .tool-diff').textContent"), /new external baseline/)
+    await clickConflict(window, '将草稿保存到原文件'); await idle(window)
+    assert.match(context.files.get(A), /LOCAL NEW/)
+  })
+  await scenario('native-quit-and-window-close-retain-unsaved-work-until-retry', { libraryRoot: ROOT, lastFile: A }, async (window, context) => {
+    await type(window, ' KEEP MY DRAFT')
+    context.failWrites = true
+    app.quit()
+    await until(() => context.dialogs.length === 1)
+    await idle(window)
+    assert.equal(window.isDestroyed(), false)
+    assert.equal((await snapshot(window)).dirty, true)
+    assert.match(context.dialogs[0].detail, /disk full/)
+    await type(window, ' AND THIS')
+    context.failWrites = false
+    let release
+    context.pauseWrite = new Promise(resolve => { release = resolve })
+    window.close()
+    await until(() => context.attempts.length === 2)
+    assert.equal(window.isDestroyed(), false)
+    release()
+    await until(() => window.isDestroyed())
+    assert.match(context.files.get(A), /KEEP MY DRAFT AND THIS/)
+  })
+  await scenario('native-close-can-explicitly-discard-after-save-failure', { libraryRoot: ROOT, lastFile: A }, async (window, context) => {
+    await type(window, ' DISCARD'); context.failWrites = true; context.choice = 'discard'
+    window.close()
+    await until(() => window.isDestroyed())
+    assert.equal(context.dialogs.length, 1)
+    assert.doesNotMatch(context.files.get(A), /DISCARD/)
+  })
+  await scenario('native-close-recovery-saves-markdown-copy', { libraryRoot: ROOT, lastFile: A }, async (window, context) => {
+    await type(window, ' RESCUED'); context.failWrites = true; context.choice = 'copy'
+    window.close()
+    await until(() => context.dialogs.length === 1); await idle(window)
+    assert.equal((await snapshot(window)).dirty, true)
+    context.copyTarget = '/another-disk/A-copy.md'
+    window.close()
+    await until(() => window.isDestroyed())
+    assert.match(context.files.get(context.copyTarget), /RESCUED/)
+    assert.doesNotMatch(context.files.get(A), /RESCUED/)
+  })
+  await scenario('discard-on-tab-close-only-affects-selected-buffer', { libraryRoot: ROOT, lastFile: A }, async (window, context) => {
+    await open(window, B, true); await type(window, ' DISCARD B')
+    context.failWrites = true; context.choice = 'discard'
+    await run(window, 'window.__docRegression.closeTabUi(1)'); await idle(window)
+    assert.deepEqual((await snapshot(window)).paths, [A]); assert.equal((await snapshot(window)).editorPath, A)
+    assert.equal(context.attempts.length, 1); assert.doesNotMatch(context.files.get(B), /DISCARD B/)
+  })
+  await scenario('native-reload-retries-with-current-buffer', { libraryRoot: ROOT, lastFile: A }, async (window, context) => {
+    await type(window, ' KEEP THROUGH RELOAD')
+    context.failWrites = true
+    reloadDocumentWindow(window)
+    await until(() => context.dialogs.length === 1); await idle(window)
+    assert.equal((await snapshot(window)).dirty, true)
+    context.choice = 'retry'
+    const ready = new Promise(resolve => ipcMain.once('doc-regression:ready', resolve))
+    reloadDocumentWindow(window)
+    await ready
+    assert.match((await snapshot(window)).content, /KEEP THROUGH RELOAD/)
+    assert.equal((await snapshot(window)).dirty, false)
+  })
+  await scenario('home-keeps-tabs-and-last-editor-state', { libraryRoot: ROOT, lastFile: A }, async (window, context) => {
+    await open(window, B, true); await type(window, ' HOME DRAFT')
+    await run(window, 'document.getElementById("btn-home").click()'); await idle(window)
+    const state = await snapshot(window)
+    assert.equal(state.currentFile, null); assert.deepEqual(state.paths, [A, B])
+    assert.equal(context.session.showHome, true); assert.deepEqual(context.session.tabs, [A,B])
+    assert.match(context.files.get(B), /HOME DRAFT/)
+    const tabVisible = await run(window, `(() => { const tab=document.querySelectorAll('.doc-tab')[1]; const rect=tab.getBoundingClientRect();return tab.contains(document.elementFromPoint(rect.x+5,rect.y+5)) })()`)
+    assert.equal(tabVisible, true)
+    await run(window, "document.querySelectorAll('.doc-tab')[1].click()"); await idle(window)
+    assert.equal((await snapshot(window)).currentFile,B); assert.equal((await snapshot(window)).undoDepth,1)
+  })
+  await scenario('restore-home-with-open-tabs', {libraryRoot:ROOT, lastFile:null, tabs:[A,B], activeIndex:1, showHome:true}, async window => {
+    const state = await snapshot(window)
+    assert.deepEqual(state.paths,[A,B]); assert.equal(state.currentFile,null); assert.equal(state.libraryEmpty,true)
+  })
+  await scenario('quick-switch-empty-query-cannot-reopen-old-result', {libraryRoot:ROOT,lastFile:A}, async (window, context) => {
+    window.webContents.send('doc-regression:menu','quick-switch')
+    await run(window,`(async()=>{
+      const field=document.querySelector('.palette-input')
+      const search=async q=>{field.value=q;field.dispatchEvent(new Event('input'));await new Promise(r=>setTimeout(r,220))}
+      await search('B.md'); if (!document.querySelector('.pal-row')) throw Error('Expected B.md')
+      await search('doesnotexist'); if (!document.querySelector('.palette-empty')) throw Error('Expected no results')
+      field.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}))
+    })()`)
+    await idle(window); assert.equal((await snapshot(window)).currentFile,A)
+    assert.equal(await run(window,"!!document.querySelector('.palette-overlay')"),true)
+    const enterQuery = value => run(window, `(() => {const i=document.querySelector('.palette-input'); i.value=${JSON.stringify(value)}; i.dispatchEvent(new Event('input'))})()`)
+    let release
+    context.pauseFileList = new Promise(resolve => { release = resolve })
+    await enterQuery('B.md')
+    await until(() => context.pauseFileList === null)
+    await enterQuery('A.md'); await delay(window)
+    release(); await delay(window, 50)
+    assert.equal(await run(window, "document.querySelector('.pal-name').textContent"), 'A.md')
+  })
   await scenario('restore-actual-active-document', { libraryRoot: ROOT, lastFile: B, tabs: [A, B], activeIndex: 1 }, async (window, context) => {
     const state = await snapshot(window)
     assert.equal(state.editorPath, B); assert.equal(state.currentFile, B); assert.equal(state.activePath, B)
