@@ -5,16 +5,19 @@
  * Keyboard: ↑/↓ navigate, Enter open, Esc close.
  */
 
-import { escapeHtml, escapeRegExp } from './util'
+import { escapeHtml } from './util'
+import { searchSnippet } from './searchResult'
+import type { SearchMatch } from '../../shared/knowledge'
 
 export type PaletteMode = 'files' | 'search'
 
 export interface PaletteOpts {
   listFiles: () => Promise<string[]>
-  searchText: (q: string, isRegex?: boolean) => Promise<{ path: string; line: number; text: string }[]>
+  searchText: (q: string, isRegex?: boolean) => Promise<SearchMatch[]>
   recent: () => string[]
   libraryRoot: () => string | null
-  onOpenFile: (path: string, line?: number) => void
+  onOpenFile: (path: string) => void
+  onOpenHit: (match: SearchMatch) => void
 }
 
 interface FuzzyResult {
@@ -60,7 +63,7 @@ function highlightName(name: string, indices: number[], offset = 0): string {
 type Row =
   | { kind: 'file'; path: string; nameHtml: string; dir: string }
   | { kind: 'header'; path: string; name: string; count: number }
-  | { kind: 'line'; path: string; line: number; html: string }
+  | { kind: 'line'; hit: SearchMatch }
 
 export function openPalette(mode: PaletteMode, opts: PaletteOpts) {
   // remove any existing palette
@@ -84,6 +87,7 @@ export function openPalette(mode: PaletteMode, opts: PaletteOpts) {
   let rows: Row[] = []
   let selectable: Row[] = []
   let active = 0
+  let revision = 0
   let debounceTimer: number | null = null
   let closed = false
 
@@ -98,6 +102,7 @@ export function openPalette(mode: PaletteMode, opts: PaletteOpts) {
 
   const renderRows = () => {
     list.innerHTML = ''
+    selectable = rows.filter((r) => r.kind !== 'header')
     if (!rows.length) {
       const empty = document.createElement('div')
       empty.className = 'palette-empty'
@@ -105,7 +110,6 @@ export function openPalette(mode: PaletteMode, opts: PaletteOpts) {
       list.appendChild(empty)
       return
     }
-    selectable = rows.filter((r) => r.kind !== 'header')
     if (active >= selectable.length) active = Math.max(0, selectable.length - 1)
     const activeRow = selectable[active]
     for (const r of rows) {
@@ -126,9 +130,15 @@ export function openPalette(mode: PaletteMode, opts: PaletteOpts) {
           `<span class="pal-count">${r.count} 处</span>`
       } else {
         el.className = 'pal-line' + (r === activeRow ? ' active' : '')
-        el.innerHTML = `<span class="pal-lineno">${r.line}</span><span class="pal-text">${r.html}</span>`
+        const location = document.createElement('span')
+        location.className = 'pal-lineno'
+        location.textContent = String(r.hit.line) + (r.hit.range ? ':' + r.hit.range.column : '')
+        const snippet = document.createElement('span')
+        snippet.className = 'pal-text'
+        snippet.append(searchSnippet(r.hit))
+        el.append(location, snippet)
         el.addEventListener('click', () => {
-          opts.onOpenFile(r.path, r.line)
+          opts.onOpenHit(r.hit)
           close()
         })
       }
@@ -137,10 +147,10 @@ export function openPalette(mode: PaletteMode, opts: PaletteOpts) {
     list.querySelector('.active')?.scrollIntoView({ block: 'nearest' })
   }
 
-  const searchFiles = async (q: string) => {
+  const searchFiles = async (q: string, request: number) => {
     const files = await opts.listFiles()
     const root = opts.libraryRoot()
-    if (closed) return
+    if (closed || request !== revision) return
     if (!q) {
       const rec = opts.recent().slice(0, 8)
       rows = rec.map((p) => {
@@ -170,42 +180,39 @@ export function openPalette(mode: PaletteMode, opts: PaletteOpts) {
     renderRows()
   }
 
-  const searchText = async (raw: string) => {
+  const searchText = async (raw: string, request: number) => {
     // '/'-prefixed queries switch the palette to regex matching;
     // a trailing '/' (regex-literal habit) is tolerated and stripped
     const isRegex = raw.startsWith('/')
     let q = isRegex ? raw.slice(1) : raw
     if (isRegex && q.length > 1 && q.endsWith('/')) q = q.slice(0, -1)
     const results = await opts.searchText(q, isRegex)
-    if (closed) return
+    if (closed || request !== revision) return
     const root = opts.libraryRoot()
     rows = []
-    let currentFile = ''
+    let header: Extract<Row, { kind: 'header' }> | undefined
     for (const hit of results) {
-      if (hit.path !== currentFile) {
-        currentFile = hit.path
+      if (header?.path !== hit.path) {
         const name = hit.path.split('/').pop() ?? hit.path
-        rows.push({ kind: 'header', path: hit.path, name, count: 0 })
+        header = { kind: 'header', path: hit.path, name, count: 0 }
+        rows.push(header)
       }
-      const header = rows[rows.length - 1] as Extract<Row, { kind: 'header' }>
       header.count++
-      const esc = escapeHtml(hit.text)
-      let marked = esc
-      try {
-        marked = esc.replace(new RegExp(`(${escapeRegExp(escapeHtml(q))})`, 'gi'), '<mark>$1</mark>')
-      } catch {
-        /* regex-unsafe query — show plain text */
-      }
-      rows.push({ kind: 'line', path: hit.path, line: hit.line, html: marked })
+      rows.push({ kind: 'line', hit })
     }
     renderRows()
   }
 
   const run = () => {
     const q = input.value.trim()
+    const request = ++revision
     if (debounceTimer) clearTimeout(debounceTimer)
+    rows = []
+    selectable = []
+    active = 0
+    list.replaceChildren()
     debounceTimer = window.setTimeout(() => {
-      void (mode === 'files' ? searchFiles(q) : q ? searchText(q) : ((rows = []), renderRows()))
+      void (mode === 'files' ? searchFiles(q, request) : q ? searchText(q, request) : renderRows())
     }, 130)
   }
 
@@ -223,7 +230,8 @@ export function openPalette(mode: PaletteMode, opts: PaletteOpts) {
     } else if (e.key === 'Enter') {
       const r = selectable[active]
       if (r && r.kind !== 'header') {
-        opts.onOpenFile(r.path, r.kind === 'line' ? r.line : undefined)
+        if (r.kind === 'line') opts.onOpenHit(r.hit)
+        else opts.onOpenFile(r.path)
         close()
       }
     }
@@ -233,7 +241,7 @@ export function openPalette(mode: PaletteMode, opts: PaletteOpts) {
   }, { once: true })
 
   // initial content: recent files (files mode) / hint (search mode)
-  if (mode === 'files') void searchFiles('')
+  if (mode === 'files') void searchFiles('', revision)
   else {
     rows = []
     const hint = document.createElement('div')

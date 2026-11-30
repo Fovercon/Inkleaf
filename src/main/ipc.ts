@@ -7,7 +7,7 @@ import { CH, TreeNode, ConfirmOptions, FsEvent, TagCount, Backlink } from '../sh
 import * as indexService from './index-service'
 import { localAssets } from './local-assets'
 import { KnowledgeService } from './knowledge-service'
-import { DocumentHistory } from './document-history'
+import { DocumentHistory, DiskConflict } from './document-history'
 
 export type { TreeNode } from '../shared/ipc'
 
@@ -170,10 +170,10 @@ export function registerIpc() {
     return r.canceled ? null : r.filePaths[0]
   })
 
-  ipcMain.handle(CH.dialogSaveNewFile, async (e, dir: string, defaultName: string) => {
+  ipcMain.handle(CH.dialogSaveNewFile, async (e, dir: string, defaultName: string, mode?: 'copy') => {
     const win = BrowserWindow.fromWebContents(e.sender)
     const options = {
-      title: '新建 Markdown 文件',
+      title: mode === 'copy' ? '另存未保存的文档副本' : '新建 Markdown 文件',
       defaultPath: path.join(dir, defaultName),
       filters: [{ name: 'Markdown', extensions: ['md'] }],
     }
@@ -312,7 +312,13 @@ export function registerIpc() {
   })
   ipcMain.handle(CH.imageResolve, (_e, source: string, documentPath: string) => localAssets.resolveImage(source, documentPath))
 
-  ipcMain.handle(CH.fsWrite, (_e, p: string, content: string) => documentHistory().write(p, content))
+  ipcMain.handle(CH.fsWrite, async (_e, p: string, content: string, expected?: string | null) => {
+    try { await documentHistory().write(p, content, expected) }
+    catch (error) {
+      if (expected !== undefined && error instanceof DiskConflict) return { disk: error.disk }
+      throw error
+    }
+  })
   ipcMain.handle(CH.historyList, async (_e, p: string) => documentHistory().list(await libraryDocument(p)))
   ipcMain.handle(CH.historyVersion, async (_e, p: string, id: string) => documentHistory().version(await libraryDocument(p), id))
   ipcMain.handle(CH.historyCapture, async (_e, p: string) => documentHistory().capture(await libraryDocument(p)))
@@ -372,7 +378,7 @@ export function registerIpc() {
     }
   })
 
-  ipcMain.handle(CH.dialogConfirm, async (e, opts: { title: string; message: string; okLabel?: string }) => {
+  ipcMain.handle(CH.dialogConfirm, async (e, opts: ConfirmOptions) => {
     const win = BrowserWindow.fromWebContents(e.sender)
     if (!win) return false
     const r = await dialog.showMessageBox(win, {
@@ -384,6 +390,17 @@ export function registerIpc() {
       message: opts.message,
     })
     return r.response === 1
+  })
+
+  ipcMain.handle(CH.dialogSaveFailure, async (event, detail: string) => {
+    const win = BrowserWindow.fromWebContents(event.sender)
+    if (!win || event.senderFrame !== event.sender.mainFrame) return 'stay'
+    const result = await dialog.showMessageBox(win, {
+      type: 'warning', title: '文档尚未保存', message: '未能保存所有编辑',
+      detail: '可重试写入原文件，或为未保存的文档分别另存副本后继续。\n' + detail,
+      buttons: ['返回文档', '重试保存', '另存副本…', '放弃未保存的编辑'], defaultId: 0, cancelId: 0,
+    })
+    return ['stay', 'retry', 'copy', 'discard'][result.response] ?? 'stay'
   })
 
   ipcMain.handle(CH.exportSavePath, async (e, defaultName: string, ext: string) => {

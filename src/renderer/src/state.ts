@@ -20,6 +20,7 @@ export interface UiState {
   expandedDirs: string[]
   recent: string[]
   scrollByPath: Record<string, number>
+  foldedHeadingsByPath: Record<string, string[]>
   sidebarTab: 'files' | 'recent' | 'tags'
 }
 
@@ -38,6 +39,7 @@ const DEFAULTS: UiState = {
   expandedDirs: [],
   recent: [],
   scrollByPath: {},
+  foldedHeadingsByPath: {},
   sidebarTab: 'files',
 }
 
@@ -54,6 +56,7 @@ function load(): UiState {
       expandedDirs: p.expandedDirs ?? [],
       recent: p.recent ?? [],
       scrollByPath: p.scrollByPath ?? {},
+      foldedHeadingsByPath: Object.fromEntries(Object.entries(p.foldedHeadingsByPath ?? {}).filter(([, ids]) => Array.isArray(ids) && ids.every(id => typeof id === 'string'))),
       sidebarTab: p.sidebarTab === 'recent' || p.sidebarTab === 'tags' ? p.sidebarTab : 'files',
       fontScale: typeof p.fontScale === 'number' ? Math.min(1.6, Math.max(0.8, p.fontScale)) : 1,
       readingWidth: Number.isFinite(p.readingWidth) ? Math.round(Math.min(1600, Math.max(640, p.readingWidth!)) / 20) * 20 : 1000,

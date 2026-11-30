@@ -13,6 +13,7 @@ const frame = { url: 'app://local/index.html' }, event = { senderFrame: frame, s
 let available = true, encrypted = 0, decrypted = 0, auth
 const api = {
   app: { isPackaged: true, getPath: () => temp },
+  BrowserWindow: { getAllWindows: () => [] },
   ipcMain: { handle: (id, fn) => handlers.set(id, fn) },
   safeStorage: {
     isEncryptionAvailable: () => available, getSelectedStorageBackend: () => available ? 'gnome_libsecret' : 'basic_text',
@@ -33,7 +34,11 @@ try {
   assert.equal((await stat(path.join(temp,'services.json'))).mode & 0o777,0o600)
   restart();const state = await invoke('get');assert.equal(decrypted,1);assert.equal(state.hasKey,true);assert.equal(state.keyStorage,'encrypted');assert.ok(!JSON.stringify(state).includes('synthetic-secret'))
   globalThis.fetch = async (_url, options) => { auth=options.headers.Authorization; return new Response(JSON.stringify({choices:[{message:{content:'test output'}}]}),{headers:{'Content-Type':'application/json'}}) }
-  assert.equal(await invoke('model',{id:'request-123',action:'explain',text:'selection'}),'test output');assert.equal(auth,'Bearer synthetic-secret')
+  const request = { id:'request-123', action:'explain', text:'selection', destination:{provider:settings.provider,endpoint:settings.endpoint} }
+  assert.equal(await invoke('model',request),'test output');assert.equal(auth,'Bearer synthetic-secret')
+  for (const destination of [undefined, {...request.destination, provider:'ollama'}, {...request.destination, endpoint:'https://elsewhere.example/v1'}]) {
+    await assert.rejects(() => invoke('model', {...request, destination}), /重新选择文字/)
+  }
   console.log('PASS encrypted settings use the vault, remain private, and survive restart')
   const probe = { provider: settings.provider, endpoint: settings.endpoint, model: 'draft-model' }
   const before = await readFile(path.join(temp, 'services.json'), 'utf8')

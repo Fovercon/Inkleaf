@@ -8,7 +8,7 @@ app.setPath('userData', path.join(temporary, 'profile'))
 app.on('window-all-closed', () => {})
 const { registerIpc, flushSessionWrites } = require(path.join(temporary, 'host.cjs'))
 const { registerServiceIpc } = require(path.join(temporary, 'services.cjs'))
-let window, checks = 0, server, base, mode = 'normal', received = [], requests = 0, imageRequests = 0
+let window, checks = 0, server, secondServer, base, mode = 'normal', received = [], requests = 0, imageRequests = 0
 const run = code => window.webContents.executeJavaScript(code).catch(error => { throw new Error(error.message + '\nRenderer code: ' + code) })
 async function until(code) {
   for (let i = 0; i < 500; i++) { if (await run(code)) return; await new Promise(r => setTimeout(r, 20)) }
@@ -35,6 +35,7 @@ app.whenReady().then(async () => {
   const svg = await fs.readFile(path.join(process.cwd(), 'tests/fixtures/plantuml-sequence.svg'), 'utf8')
   server = http.createServer(async (req, res) => {
     requests++
+    if (mode === 'diagram-error' && req.url.includes('/svg/')) { res.writeHead(503); res.end(); return }
     if (req.url.startsWith('/svg/') && mode === 'diagram-slow') { res.writeHead(200, { 'Content-Type':'image/svg+xml' }); res.write('<svg>'); return }
     if (req.url.startsWith('/svg/') || req.url.startsWith('/plantuml/svg/')) { res.setHeader('Content-Type', 'image/svg+xml'); res.end(svg); return }
     let body = ''; for await (const chunk of req) body += chunk
@@ -62,6 +63,14 @@ app.whenReady().then(async () => {
   await until(`document.querySelector('#pc-count-discover')?.textContent==='7'`)
   await run(`document.querySelector('[data-view="discover"]').click()`)
   for(const id of ['bundled.graphviz','bundled.plantuml','bundled.translation','bundled.ai-chat']) assert.ok(await run(`!!document.querySelector('.pc-card[data-id="${id}"]')`))
+  const galleryRequests = requests
+  await run(`document.querySelector('.pc-card[data-id="bundled.graphviz"] [data-action="details"]').click();document.querySelector('#pc-tab-examples').click()`)
+  await until(`document.querySelector('.pc-example-preview svg')?.textContent.includes('Start')`)
+  assert.equal(await run(`!!document.querySelector('.pc-card[data-id="bundled.graphviz"] [data-cmd]')`), false)
+  await run(`document.querySelector('.pc-card[data-id="bundled.plantuml"] [data-action="details"]').click();document.querySelector('#pc-tab-examples').click()`)
+  assert.match(await run(`document.querySelector('.pc-example-preview').textContent`), /已配置的 PlantUML/)
+  assert.equal(requests, galleryRequests)
+  check('Graphviz has a real local gallery preview and no service command; PlantUML gallery stays offline')
   await run(`document.querySelector('.pc-close').click()`)
   check('plugin discovery includes all new built-ins without changing the legacy remote catalog')
   await run(`__features.getState().collapsed.sidebar=true;__features.getState().collapsed.editor=true;__features.getState().collapsed.outline=true;document.dispatchEvent(new CustomEvent('mdr-test-command',{detail:{id:'toggle-outline'}}));document.dispatchEvent(new CustomEvent('mdr-test-command',{detail:{id:'toggle-outline'}}))`)
@@ -109,6 +118,7 @@ app.whenReady().then(async () => {
   const denied = await untrusted.webContents.executeJavaScript(`window.mdr.serviceSettings().then(()=>false,()=>true)`)
   assert.equal(denied,true); untrusted.destroy()
   check('SVG removes executable and remote content; untrusted renderer cannot access service IPC')
+  await require('./export-renderer-checks.cjs')({ run, until, click, close, edit, save, cfg, file, temporary, svg, check })
   mode = 'diagram-slow'
   await edit('```plantuml\n@startuml\nSlow -> Server: pending\n@enduml\n```')
   await edit('# Navigation remains available\nReady while diagram waits.\n')
@@ -169,15 +179,16 @@ app.whenReady().then(async () => {
   await surfaceClick('.translation-popover','替换选文'); await until(`document.querySelector('.translation-popover .model-status').textContent.includes('文档已变化')`)
   assert.match(await run(`__features.editor.getContent()`),/new edit/)
   check('translation floats by the selection, switches language and rejects a stale write-back')
-  await closeTranslation(); await run('__features.documentTools.save()'); await select(0,5)
+  await closeTranslation(); await run('__features.documentTools.save()')
   await save(cfg({provider:'ollama',endpoint:base,model:'local'}))
+  await select(0,5)
   assert.equal((await run('window.mdr.serviceSettings()')).hasKey,false)
   await invoke('bundled.ai-chat.summarize'); await finishChat()
   assert.equal(await run(`document.querySelector('.model-answer').textContent.trim()`),'本地总结')
   assert.match(received.at(-1).body.messages.at(-1).content,/总结/)
   assert.equal(received.at(-1).url,'/api/chat'); assert.equal(received.at(-1).key,undefined)
   check('sidebar consumes shared Ollama NDJSON; changing endpoint clears the previous key')
-  await closeChat(); await save(cfg()); mode='slow'
+  await closeChat(); await save(cfg()); await select(0,5); mode='slow'
   await invoke('bundled.ai-chat.explain'); await until(`document.querySelector('.model-answer')?.textContent.trim()==='partial'`)
   await surfaceClick('.ai-chat-panel','停止')
   await until(`document.querySelector('.ai-chat-panel .model-status').textContent.includes('取消') && ![...document.querySelectorAll('.ai-chat-panel button')].find(b=>b.textContent==='发送').disabled`)
@@ -244,6 +255,14 @@ app.whenReady().then(async () => {
   await close(); await run(`window.ink.disable('bundled.translation')`)
   const disabledCount=received.length
   await invoke('bundled.translation.translate'); assert.equal(received.length,disabledCount)
+  await run(`document.getElementById('btn-ai-reader').click()`)
+  await until(`document.querySelector('#pc-overlay.visible #pc-detail')?.dataset.id === 'bundled.ai-chat' && document.querySelector('#pc-list').getAttribute('aria-busy') === 'false'`)
+  await run(`document.querySelector('.pc-close').click();document.getElementById('btn-tools').click()`)
+  assert.ok(await run(`![...document.querySelectorAll('dialog[open] button')].some(b => ['解释选中文字','总结选中文字','翻译选中文字'].includes(b.textContent))`))
+  await click('启用划词翻译…')
+  await until(`document.querySelector('#pc-overlay.visible #pc-detail')?.dataset.id === 'bundled.translation' && document.querySelector('#pc-list').getAttribute('aria-busy') === 'false'`)
+  await run(`document.querySelector('.pc-close').click()`)
+  check('disabled AI entry points lead to the matching installed plugin without running a command')
   await run(`window.ink.enable('bundled.translation')`); await invoke('bundled.translation.translate'); await finishTranslation()
   await run(`window.ink.disable('bundled.translation')`)
   assert.equal(await run(`!!document.querySelector('.translation-popover')`),false)
@@ -265,8 +284,12 @@ app.whenReady().then(async () => {
   assert.match(await run(`window.mdr.renderPlantuml('@startuml\\nAlice -> Bob: test\\n@enduml')`),/<svg/)
   await invoke('diagram-settings'); await until(`!!document.querySelector('select[aria-label="图表服务预设"]')`)
   const configBeforeTest=await run('window.mdr.serviceSettings()'), requestBeforeTest=requests
+  mode = 'diagram-error'
+  await click('测试连接'); await until(`document.querySelector('.tool-status.error')?.textContent.includes('503')`)
+  mode = 'normal'
   await click('测试连接'); await until(`document.querySelector('.tool-status').textContent.includes('连接成功')`)
-  assert.equal(requests,requestBeforeTest+1);assert.deepEqual(await run('window.mdr.serviceSettings()'),configBeforeTest)
+  assert.equal(await run(`document.querySelector('.tool-status').classList.contains('error')`), false)
+  assert.equal(requests,requestBeforeTest+2);assert.deepEqual(await run('window.mdr.serviceSettings()'),configBeforeTest)
   check('Kroki transport and fixed non-sensitive connection test work end-to-end')
   await close(); window.setSize(760, 700); await command('reading-settings')
   assert.ok(await run(`document.querySelector('#preview').getBoundingClientRect().right <= document.querySelector('#preview-scroll').getBoundingClientRect().right + 1`))
@@ -280,6 +303,38 @@ app.whenReady().then(async () => {
   assert.ok(await run(`(() => {const box=document.querySelector('.translation-popover').getBoundingClientRect();return box.left>=0 && box.right<=innerWidth && box.bottom<=innerHeight})()`));await closeTranslation()
   check('narrow-window chat and translation stay within the viewport and keep status controls unobscured')
 
+  await run(`__features.openFile(${JSON.stringify(file)})`)
+  await edit('Private selection A.\nFresh selection B.\n')
+  await select(0, 19); await invoke('bundled.ai-chat.explain'); await finishChat()
+  const secondRequests = []
+  secondServer = http.createServer(async (req, res) => {
+    let body = ''
+    for await (const chunk of req) body += chunk
+    secondRequests.push(JSON.parse(body))
+    res.writeHead(200, { 'Content-Type': 'application/json' })
+    res.end(JSON.stringify({ choices: [{ message: { content: 'New service response' } }] }))
+  })
+  await new Promise(resolve => secondServer.listen(0, '127.0.0.1', resolve))
+  const secondEndpoint = `http://127.0.0.1:${secondServer.address().port}/v1`
+  await surfaceClick('.ai-chat-panel', '模型连接')
+  await until(`!!document.querySelector('input[aria-label="模型名称"]')`)
+  await run(`const modelName=document.querySelector('input[aria-label="模型名称"]');modelName.value='another-model';modelName.dispatchEvent(new Event('input'))`)
+  await click('保存设置'); await until(`document.querySelector('.ai-chat-panel .model-connection')?.textContent.includes('another-model')`)
+  assert.equal(await run(`document.querySelectorAll('.ai-chat-panel .model-message').length`), 2)
+  await run(`const endpointField=document.querySelector('input[aria-label="模型 API 根地址"]');endpointField.value=${JSON.stringify(secondEndpoint)};endpointField.dispatchEvent(new Event('input'))`)
+  await click('保存设置'); await until(`!document.querySelector('.ai-chat-panel') && document.querySelector('.tool-status').textContent.includes('重新选中')`)
+  await close()
+  assert.equal(await run(`__features.editor.sourceSelection().from === __features.editor.sourceSelection().to`), true)
+  await invoke('bundled.ai-chat.explain')
+  await until(`document.querySelector('.selection-actions')?.textContent.includes('先在阅读视图或编辑器中选中')`)
+  assert.equal(secondRequests.length, 0)
+  await select(21, 38); await invoke('bundled.ai-chat.explain'); await finishChat()
+  assert.equal(secondRequests.length, 1)
+  assert.equal(secondRequests[0].messages.length, 3)
+  assert.match(secondRequests[0].messages[1].content, /Fresh selection B/)
+  assert.doesNotMatch(JSON.stringify(secondRequests[0]), /Private selection A|解释：你好/)
+  await save(cfg()); await until(`!document.querySelector('.ai-chat-panel')`)
+  check('switching servers clears previous selection and chat; the new server only receives a newly selected excerpt')
 
   await close();await select(0,4);mode='slow';await invoke('bundled.ai-chat.explain');await until(`document.querySelector('.model-answer')?.textContent.trim()==='partial'`)
   const duringRequest=new Promise(resolve=>ipcMain.once('app:renderer-ready',resolve));window.reload();await duringRequest
@@ -296,5 +351,5 @@ app.whenReady().then(async () => {
   assert.equal((await run('window.mdr.serviceSettings()')).model,'test-model')
   check('legacy opt-out migrates once, explicit new opt-ins survive restart and shared settings remain intact')
   console.log(`${checks} reading / diagram / model UI checks passed`)
-  await flushSessionWrites(); window.destroy(); server.closeAllConnections(); server.close(); app.exit(0)
-}).catch(error => { console.error(error); server?.closeAllConnections(); server?.close(); app.exit(1) })
+  await flushSessionWrites(); window.destroy(); server.closeAllConnections(); server.close(); secondServer.closeAllConnections(); secondServer.close(); app.exit(0)
+}).catch(error => { console.error(error); server?.closeAllConnections(); server?.close(); secondServer?.closeAllConnections(); secondServer?.close(); app.exit(1) })

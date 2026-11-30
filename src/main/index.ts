@@ -10,6 +10,7 @@ import { registerServiceIpc } from './services-host'
 import { initializeUpdater } from './updater'
 import { markdownFromArguments } from './openPath'
 import { appImageTarget } from './linuxAppImage'
+import { guardDocumentWindow, reloadDocumentWindow } from './documentWindow'
 
 protocol.registerSchemesAsPrivileged([
   { scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true } },
@@ -30,7 +31,7 @@ app.setName(process.platform === 'linux' ? 'inkleaf' : 'Inkleaf')
 // Release filesystem resources before Chromium starts its shutdown sequence.
 let closingResources = false, resourcesClosed = false
 app.on('before-quit', event => {
-  if (resourcesClosed) return
+  if (event.defaultPrevented || resourcesClosed) return
   event.preventDefault()
   if (closingResources) return
   closingResources = true
@@ -166,6 +167,7 @@ async function createWindow() {
     },
   })
   const contentsId = win.webContents.id
+  guardDocumentWindow(win)
   win.webContents.on('did-start-loading', () => readyWindows.delete(contentsId))
   win.webContents.once('destroyed', () => readyWindows.delete(contentsId))
   if (process.env.MDR_TEST) win.once('closed', () => console.log(`[quit-check] window ${contentsId} closed`))
@@ -939,7 +941,7 @@ async function createWindow() {
         const rxc = JSON.parse(regexCheck)
         console.log(`[regex-check] lines=${rxc.lines} direct=${rxc.direct} ${rxc.lines >= 4 && rxc.direct >= 4 ? 'OK' : 'FAIL'}`)
         assertUiCheck('regex', rxc.lines >= 4 && rxc.direct >= 4, rxc)
-        // home check: 回到首页 closes every tab, shows the home page with recent documents, and a recent click reopens
+        // Home preserves all tabs and lets the reader resume a document.
         const homeCheck = await win.webContents.executeJavaScript(`
           (async () => {
             try {
@@ -955,7 +957,7 @@ async function createWindow() {
               await new Promise(r => setTimeout(r, 1800));
               const reopened = (document.getElementById('file-title')?.textContent ?? '') !== ''
                 && document.getElementById('library-empty')?.classList.contains('visible') === false
-                && document.querySelectorAll('.doc-tab').length === 1;
+                && document.querySelectorAll('.doc-tab').length === beforeTabs;
               return JSON.stringify({hasButton, beforeTabs, homeVisible, afterTabs, recentItems, reopened});
             } catch (err) {
               return JSON.stringify({error: String(err)});
@@ -963,7 +965,7 @@ async function createWindow() {
           })()
         `)
         const hc = JSON.parse(homeCheck)
-        const homeOk = hc.hasButton && hc.beforeTabs >= 1 && hc.homeVisible && hc.afterTabs === 0 && hc.recentItems >= 1 && hc.reopened
+        const homeOk = hc.hasButton && hc.beforeTabs >= 1 && hc.homeVisible && hc.afterTabs === hc.beforeTabs && hc.recentItems >= 1 && hc.reopened
         console.log(`[home-check] button=${hc.hasButton} tabs ${hc.beforeTabs}->${hc.afterTabs} home=${hc.homeVisible} recent=${hc.recentItems} reopened=${hc.reopened} ${homeOk ? 'OK' : 'FAIL'}`)
         assertUiCheck('home', homeOk, hc)
         const focusShot = await win.webContents.capturePage()
@@ -1158,7 +1160,7 @@ function buildMenu() {
         { label: '专注模式', accelerator: 'CmdOrCtrl+Shift+D', click: () => send('toggle-focus') },
         { label: '打字机滚动', accelerator: 'CmdOrCtrl+Shift+T', click: () => send('toggle-typewriter') },
         { type: 'separator' },
-        { role: 'reload', label: '重新加载' },
+        { label: '重新加载', accelerator: 'CmdOrCtrl+R', click: (_item, win) => { if (win instanceof BrowserWindow) reloadDocumentWindow(win) } },
         { role: 'toggleDevTools', label: '开发者工具' },
       ],
     },

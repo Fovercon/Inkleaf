@@ -8,10 +8,20 @@ import { onPreviewRendered } from './preview'
 import type { DocumentToolsContext } from './documentTools'
 import type { createModelSession } from './modelClient'
 import { automaticTranslation, openTranslationSettings } from './translationSettings'
+import { openPluginCenter } from './pluginCenter'
+import { runCommand } from './commands'
 
 const TRANSLATE = 'bundled.translation', CHAT = 'bundled.ai-chat'
 const enabled = (id: string) => pluginSnapshot().some(p => p.id === id && p.state === 'active')
-export function registerModelPlugin(ctx: DocumentToolsContext) {
+type SelectionAction = 'translate' | 'explain' | 'summarize'
+export function selectionActionEnabled(action: SelectionAction): boolean {
+  return enabled(action === 'translate' ? TRANSLATE : CHAT)
+}
+export function openSelectionAction(action: SelectionAction) {
+  const plugin = action === 'translate' ? TRANSLATE : CHAT
+  if (!enabled(plugin) || !runCommand(`${plugin}.${action}`)) openPluginCenter(plugin)
+}
+export function registerModelPlugin(ctx: DocumentToolsContext, clearEditorSelection: () => void) {
   const sessions = new Map<string, () => ReturnType<typeof createModelSession>>()
   let last: ModelSelection | undefined, toolbar: HTMLElement | undefined
   let lastAuto: ModelSelection | undefined, dragging = false
@@ -46,6 +56,14 @@ export function registerModelPlugin(ctx: DocumentToolsContext) {
     button('收起', clearToolbar, node); document.body.append(node); toolbar = node; placeSelectionSurface(node, source.rect)
   }
   let selectionTimer: ReturnType<typeof setTimeout>
+  window.mdr.onModelDestinationChanged?.(() => {
+    clearTimeout(selectionTimer); dragging = false
+    last = undefined; lastAuto = undefined
+    clearToolbar(); popup?.close(); chat?.close()
+    const selection = window.getSelection()
+    if (selection?.anchorNode && document.getElementById('preview')?.contains(selection.anchorNode)) selection.removeAllRanges()
+    clearEditorSelection()
+  })
   const readSelection = (editorOnly = false) => {
     if (document.querySelector('dialog[open]')) return
     const source = captureModelSelection(ctx, editorOnly, editorOnly)
@@ -82,7 +100,17 @@ export function registerModelPlugin(ctx: DocumentToolsContext) {
   window.addEventListener('inkleaf-document-changed', invalidate)
   window.addEventListener('resize', () => { clearToolbar(); popup?.close() })
   document.getElementById('preview-scroll')!.addEventListener('scroll', () => { clearToolbar(); popup?.close() }, { passive: true })
-  onPluginStateChange(() => { clearToolbar(); if (!enabled(TRANSLATE)) popup?.close(); if (!enabled(CHAT)) chat?.close() })
+  onPluginStateChange(() => {
+    clearToolbar()
+    if (!enabled(TRANSLATE)) popup?.close()
+    if (!enabled(CHAT)) chat?.close()
+    const launcher = document.getElementById('btn-ai-reader')
+    if (launcher) {
+      const label = enabled(CHAT) ? 'AI 问询：解释选文与继续追问' : '在插件中心启用 AI 问询'
+      launcher.setAttribute('aria-label', label)
+      launcher.dataset.tooltip = label
+    }
+  })
   inheritPluginOptOut('bundled.ai-reader', [TRANSLATE, CHAT])
   for (const translation of [true, false]) {
     const id = translation ? TRANSLATE : CHAT
