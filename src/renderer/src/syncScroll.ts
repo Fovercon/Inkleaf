@@ -6,8 +6,10 @@ import { EditorPane } from './editor'
  */
 export function setupSync(editor: EditorPane, previewScroller: HTMLElement, isEnabled: () => boolean) {
   let syncing = false
+  let timer: number | undefined
   const unlock = () => {
-    setTimeout(() => {
+    window.clearTimeout(timer)
+    timer = window.setTimeout(() => {
       syncing = false
     }, 80)
   }
@@ -50,4 +52,9 @@ export function setupSync(editor: EditorPane, previewScroller: HTMLElement, isEn
     },
     { passive: true },
   )
+  // A search result positions both panes more precisely than the block-based scroll sync.
+  return (position: () => void) => {
+    syncing = true
+    try { position() } finally { unlock() }
+  }
 }

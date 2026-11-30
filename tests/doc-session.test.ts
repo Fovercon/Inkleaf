@@ -60,6 +60,16 @@ test('folder rename and delete migrate or remove every matching tab without matc
   assert.deepEqual(tabs.paths(), ['/book-other/C.md'])
 })
 
+test('external removal of a folder retains dirty tabs and drops its clean tabs together', () => {
+  const tabs = new TabManager()
+  tabs.restorePaths(['/library/x/first.md', '/library/x/second.md', '/library/y.md'], 0)
+  tabs.capturePath('/library/x/first.md', { doc: 'keep me' }, 0, true)
+  const remaining = tabs.removePath('/library/x', true, true)
+  assert.equal(remaining?.path, '/library/x/first.md')
+  assert.deepEqual(remaining?.editorJSON, { doc: 'keep me' })
+  assert.deepEqual(tabs.paths(), ['/library/x/first.md', '/library/y.md'])
+})
+
 test('external invalidation drops clean snapshots while preserving unsaved buffers', () => {
   const tabs = new TabManager()
   tabs.restorePaths(['/A.md', '/B.md'], 0)
@@ -132,7 +142,7 @@ test('concurrent saves are serialized and edits made during a write are flushed 
   await first
   assert.deepEqual(writes, ['original', 'original later'])
   assert.equal(editor.isDirty(), false)
-  assert.equal(editor.lastSavedPath, '/A.md')
+  assert.equal(editor.currentPath, '/A.md')
 })
 
 test('failed writes keep the dirty document and allow a later successful retry', async t => {

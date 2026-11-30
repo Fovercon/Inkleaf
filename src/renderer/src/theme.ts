@@ -27,13 +27,6 @@ export function setTheme(t: ThemePref) {
   applyTheme()
 }
 
-const CYCLE: ThemePref[] = ['auto', 'light', 'sepia', 'green', 'dark']
-
-export function cycleTheme() {
-  const cur = getState().theme
-  setTheme(CYCLE[(CYCLE.indexOf(cur) + 1) % CYCLE.length])
-}
-
 export function onThemeChange(cb: (t: ResolvedTheme) => void): () => void {
   listeners.add(cb)
   return () => listeners.delete(cb)

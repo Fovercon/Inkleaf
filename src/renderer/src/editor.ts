@@ -109,6 +109,17 @@ async function fileToBase64(file: File): Promise<string> {
 
 // ---------- editor pane ----------
 
+export class SaveConflict extends Error {
+  constructor(readonly path: string, readonly disk: string | null) {
+    super(disk === null ? '原文件已被移除，草稿尚未保存' : '原文件已被其他程序修改，自动保存已暂停')
+  }
+}
+
+export async function writeDraft(path: string, content: string, expected: string | null) {
+  const result = await window.mdr.writeFile(path, content, expected)
+  if (result && result.disk !== content) throw new SaveConflict(path, result.disk)
+}
+
 export class EditorPane {
   view: EditorView | null = null
   private themeComp = new Compartment()
@@ -116,16 +127,14 @@ export class EditorPane {
   private mutationLocked = false
   private path: string | null = null
   private dirty = false
+  private diskContent = ''
+  saveConflict: SaveConflict | null = null
   private saveTimer: number | null = null
   private saving: Promise<void> | null = null
   private dark = false
   private lineEnding = '\n'
   /** true while openFile/clear swap the document — suppresses dirty tracking and re-render */
   private loading = false
-  /** last time this editor itself wrote the file — used to ignore the resulting fs watch event */
-  lastSavedAt = 0
-  lastSavedPath: string | null = null
-
   onDirtyChange: ((dirty: boolean) => void) | null = null
   onDocChanged: (() => void) | null = null
   onStatsChange: ((stats: string) => void) | null = null
@@ -224,8 +233,10 @@ export class EditorPane {
     this.view?.dispatch({ effects: this.mutationComp.reconfigure(EditorState.readOnly.of(locked)) })
   }
 
-  openFile(path: string, content: string) {
+  openFile(path: string, content: string, diskContent = content) {
     this.path = path
+    this.diskContent = diskContent
+    this.saveConflict = null
     this.lineEnding = content.includes('\r\n') ? '\r\n' : '\n'
     this.cancelSave()
     this.setDirty(false)
@@ -240,6 +251,8 @@ export class EditorPane {
 
   clear() {
     this.path = null
+    this.saveConflict = null
+    this.diskContent = ''
     this.cancelSave()
     this.setDirty(false)
     this.loading = true
@@ -272,7 +285,7 @@ export class EditorPane {
   }
 
   /** 恢复编辑器状态；JSON 为空时置空文档 */
-  loadState(json: unknown): void {
+  loadState(json: unknown, diskContent?: string): void {
     if (!this.view) return
     this.cancelSave()
     this.loading = true
@@ -283,6 +296,8 @@ export class EditorPane {
           ? EditorState.fromJSON(json, { extensions: this.stateExtensions() }, { history: historyField })
           : EditorState.create({ doc: '', extensions: this.stateExtensions() })
       this.view.setState(state)
+      this.diskContent = diskContent ?? this.getContent()
+      this.saveConflict = null
     } finally {
       this.loading = false
     }
@@ -417,12 +432,36 @@ export class EditorPane {
 
   private scheduleSave() {
     this.cancelSave()
+    if (this.saveConflict) return
     this.saveTimer = window.setTimeout(() => {
-      void this.saveNow().catch(error => console.error('Autosave failed', error))
+      void this.saveNow().catch(error => { if (!(error instanceof SaveConflict)) console.error('Autosave failed', error) })
     }, AUTOSAVE_DELAY)
   }
 
-  saveNow(): Promise<void> {
+  observeDiskContent(path: string, disk: string | null) {
+    if (this.path !== path || !this.dirty || this.saving) return
+    if (disk === this.getContent()) {
+      this.diskContent = disk
+      this.saveConflict = null
+      this.cancelSave()
+      this.setDirty(false)
+    } else if (disk !== this.diskContent) {
+      this.pauseForConflict(new SaveConflict(path, disk))
+    } else if (this.saveConflict) {
+      this.saveConflict = null
+      this.onDirtyChange?.(true)
+      this.scheduleSave()
+    }
+  }
+
+  pauseForConflict(conflict: SaveConflict) {
+    this.cancelSave()
+    this.saveConflict = conflict
+    this.onSaveError?.(conflict)
+  }
+
+  saveNow(reviewed?: SaveConflict): Promise<void> {
+    if (reviewed && (reviewed.path !== this.path || reviewed.disk === null)) return Promise.reject(reviewed)
     if (this.saving) return this.saving
     if (!this.dirty || !this.path || !this.view) return Promise.resolve()
     this.cancelSave()
@@ -430,18 +469,22 @@ export class EditorPane {
       while (this.dirty && this.path && this.view) {
         const path = this.path
         const content = this.getContent()
-        await window.mdr.writeFile(path, content)
+        const expected = reviewed ? reviewed.disk : this.diskContent
+        await writeDraft(path, content, expected)
+        if (this.path !== path) return
+        this.diskContent = content
+        reviewed = undefined
+        this.saveConflict = null
         // A write must not mark later input or a different document as saved.
         if (this.path === path && this.getContent() === content) {
-          this.lastSavedPath = path
-          this.lastSavedAt = Date.now()
           this.setDirty(false)
           this.cancelSave()
         }
       }
     }
     this.saving = flush().catch(error => {
-      this.onSaveError?.(error)
+      if (error instanceof SaveConflict && error.path === this.path) this.pauseForConflict(error)
+      else this.onSaveError?.(error)
       throw error
     }).finally(() => { this.saving = null })
     return this.saving

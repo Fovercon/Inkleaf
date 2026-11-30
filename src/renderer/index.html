@@ -15,9 +15,11 @@
     <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
     <symbol id="i-sidebar" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16M5.5 8h1M5.5 11h1"/></symbol>
     <symbol id="i-edit" viewBox="0 0 24 24"><path d="m15 4 5 5M4 20l1-6L16 3l5 5L10 19zM13 20h8"/></symbol>
+    <symbol id="i-tools" viewBox="0 0 24 24"><rect x="3" y="7" width="18" height="14" rx="2"/><path d="M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M3 12h18M10 12v2h4v-2"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><path d="M3 7h4m5 0h9M3 17h10m5 0h3"/><circle cx="9.5" cy="7" r="2.5"/><circle cx="15.5" cy="17" r="2.5"/></symbol>
+    <symbol id="i-chat" viewBox="0 0 24 24"><path d="M5 4h14a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-8l-6 4v-4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM7 9h10M7 13h6"/></symbol>
     <symbol id="i-book" viewBox="0 0 24 24"><path d="M12 6C8 3 5 3 2 4v15c3-1 6-1 10 2 4-3 7-3 10-2V4c-3-1-6-1-10 2zM12 6v15"/></symbol>
     <symbol id="i-outline" viewBox="0 0 24 24"><path d="M8 6h13M8 12h10M8 18h7M3 6h1M3 12h1M3 18h1"/></symbol>
-    <symbol id="i-theme" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor" stroke="none"/></symbol>
     <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/></symbol>
     <symbol id="i-left" viewBox="0 0 24 24"><path d="m14 7-5 5 5 5"/></symbol>
     <symbol id="i-right" viewBox="0 0 24 24"><path d="m10 7 5 5-5 5"/></symbol>
@@ -33,29 +35,37 @@
   <div class="app-brand" aria-label="墨页 · Inkleaf"><svg class="brand-mark" aria-hidden="true"><use href="#i-brand"/></svg><span>墨页<small>INKLEAF</small></span></div>
   <div id="file-title"></div>
   <div id="toolbar" role="toolbar" aria-label="文件与视图工具">
-    <div class="toolbar-group">
+    <div class="toolbar-group" role="group" aria-label="文件">
       <button id="btn-home" title="回到首页 (⇧⌘H)" data-shortcut="CmdOrCtrl+Shift+H" aria-label="回到首页" class="tb"><svg class="icon"><use href="#i-home"/></svg></button>
       <button id="btn-open-folder" title="打开文件夹 (⇧⌘O)" data-shortcut="CmdOrCtrl+Shift+O" aria-label="打开文件夹" class="tb"><svg class="icon"><use href="#i-folder"/></svg></button>
       <button id="btn-open-file" title="打开文件 (⌘O)" data-shortcut="CmdOrCtrl+O" aria-label="打开文件" class="tb"><svg class="icon"><use href="#i-file"/></svg></button>
       <button id="btn-new-file" title="新建文件 (⌘N)" data-shortcut="CmdOrCtrl+N" aria-label="新建文件" class="tb"><svg class="icon"><use href="#i-plus"/></svg></button>
     </div>
     <span class="tb-sep"></span>
-    <div class="toolbar-group">
+    <div class="toolbar-group" role="group" aria-label="面板与阅读排版">
       <button id="btn-toggle-sidebar" title="书库栏 (⌘\)" data-shortcut="CmdOrCtrl+\" aria-label="切换书库栏" class="tb"><svg class="icon"><use href="#i-sidebar"/></svg></button>
       <button id="btn-toggle-editor" title="编辑面板 (⌘1)" data-shortcut="CmdOrCtrl+1" aria-label="切换编辑面板" class="tb"><svg class="icon"><use href="#i-edit"/></svg></button>
       <button id="btn-toggle-preview" title="阅读面板 (⌘2)" data-shortcut="CmdOrCtrl+2" aria-label="切换阅读面板" class="tb"><svg class="icon"><use href="#i-book"/></svg></button>
       <button id="btn-toggle-outline" title="大纲 (⌘3)" data-shortcut="CmdOrCtrl+3" aria-label="切换文档大纲" class="tb"><svg class="icon"><use href="#i-outline"/></svg></button>
+      <button id="btn-reading-settings" title="阅读排版：宽度与留白" aria-label="阅读排版：宽度与留白" class="tb">排版</button>
     </div>
     <span class="tb-sep"></span>
-    <button id="btn-theme" title="切换主题：跟随系统 / 暖白 / 羊皮纸 / 护眼绿 / 深色" aria-label="切换主题" class="tb"><svg class="icon"><use href="#i-theme"/></svg></button>
-    <button id="btn-model-settings" title="模型连接：供所有 AI 功能共用" aria-label="模型连接" class="tb"><span>模型</span></button>
-    <button id="btn-ai-reader" title="AI 问询：在右侧解释选文与继续追问" aria-label="AI 问询" class="tb"><span>问询</span></button>
-    <button id="btn-reading-settings" title="阅读排版：宽度与留白" aria-label="阅读排版：宽度与留白" class="tb"><span>排版</span></button>
-    <button id="btn-tools" title="创作与知识工具" aria-label="创作与知识工具" class="tb"><svg class="icon"><use href="#i-edit"/></svg></button>
-    <button id="btn-plugins" title="插件中心" aria-label="插件中心" class="tb"><svg class="icon"><use href="#i-plugins"/></svg></button>
-    <button id="btn-updates" title="检查更新" aria-label="检查软件更新" class="tb"><svg class="icon"><use href="#i-update"/></svg></button>
+    <div class="toolbar-group" role="group" aria-label="工具与设置">
+      <button id="btn-tools" title="创作与知识工具" aria-label="创作与知识工具" class="tb"><svg class="icon"><use href="#i-tools"/></svg></button>
+      <button id="btn-plugins" title="插件中心" aria-label="插件中心" class="tb"><svg class="icon"><use href="#i-plugins"/></svg></button>
+      <button id="btn-settings" title="设置：界面主题、模型连接与图表服务" aria-label="设置" popovertarget="app-settings" class="tb toolbar-settings"><svg class="icon"><use href="#i-settings"/></svg>设置</button>
+      <button id="btn-updates" title="检查更新" aria-label="检查软件更新" class="tb"><svg class="icon"><use href="#i-update"/></svg></button>
+    </div>
   </div>
 </header>
+<section id="app-settings" popover aria-label="应用设置">
+  <label for="theme-choice">界面主题</label>
+  <select id="theme-choice">
+    <option value="auto">跟随系统</option><option value="light">暖白纸面</option><option value="sepia">羊皮纸</option><option value="green">护眼绿</option><option value="dark">深色</option>
+  </select>
+  <button id="btn-model-settings">模型连接…</button>
+  <button id="btn-diagram-settings">图表服务…</button>
+</section>
 <div id="library-feedback" role="status" aria-live="polite" hidden></div>
 <div id="workspace">
   <button id="sidebar-expand" title="展开书库栏 (⌘\)" data-shortcut="CmdOrCtrl+\" aria-label="展开书库栏"><svg class="icon"><use href="#i-right"/></svg></button>
@@ -95,7 +105,7 @@
       <section id="editor-pane" aria-label="Markdown 编辑器"><div class="pane-heading"><span>编辑</span><small>MARKDOWN</small></div><div id="editor-host"></div></section>
       <div class="resizer" id="resizer-editor"></div>
   <section id="preview-pane" aria-label="阅读预览">
-    <div class="pane-heading"><span>阅读</span><small>PREVIEW</small></div>
+    <div class="pane-heading"><span>阅读</span><button id="btn-ai-reader" title="AI 问询：在右侧解释选文与继续追问" aria-label="AI 问询" class="tb"><svg class="icon"><use href="#i-chat"/></svg>问询</button></div>
     <div id="breadcrumb"></div>
     <div id="preview-scroll"><div id="preview" class="md-preview"></div></div>
     <button id="back-top" title="返回顶部" aria-label="返回顶部"><svg class="icon"><use href="#i-up"/></svg></button>
@@ -134,6 +144,7 @@
 <footer id="statusbar">
   <span class="status-brand"><span class="leaf-dot"></span>让文字，安静生长。</span>
   <span id="save-state" role="status" aria-live="polite"></span>
+  <button id="save-retry" hidden>重试保存</button>
   <span id="editor-stats"></span>
   <span class="status-shortcut">快速切换 <kbd data-shortcut="CmdOrCtrl+P">⌘P</kbd></span>
 </footer>

@@ -324,6 +324,6 @@ export function initializeUpdater() {
     const backgroundCheck = async () => { await startup; if (!interrupted) await checkForUpdates() }
     const timer = setTimeout(() => void backgroundCheck(), 15000); timer.unref()
     const interval = setInterval(() => void backgroundCheck(), 4 * 60 * 60 * 1000); interval.unref()
-    app.once('before-quit', () => { clearTimeout(timer); clearInterval(interval); downloadAbort?.abort() })
+    app.once('will-quit', () => { clearTimeout(timer); clearInterval(interval); downloadAbort?.abort() })
   }
 }

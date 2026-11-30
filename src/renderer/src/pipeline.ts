@@ -13,6 +13,8 @@ export interface RenderContext {
   baseDir: string | null
   /** Host-only cancellation check; never sent to an external plugin. */
   isCurrent?: () => boolean
+  /** Preview may remain interactive while these host tasks finish. Exports wait for them. */
+  trackTask?: (task: Promise<void>) => void
 }
 
 export type MarkdownPluginHook = (md: MarkdownIt) => void

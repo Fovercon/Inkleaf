@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
+import { constants } from 'node:fs'
 import { createHash, randomUUID } from 'node:crypto'
 import type { HistoryList, HistoryVersion } from '../shared/knowledge'
 
@@ -12,6 +13,10 @@ export async function atomicText(file: string, text: string, mode = 0o600): Prom
   const temporary = path.join(path.dirname(file), `.${path.basename(file)}.${randomUUID()}.tmp`)
   try { await fs.writeFile(temporary, text, { mode, flag: 'wx' }); await fs.rename(temporary, file) }
   finally { await fs.rm(temporary, { force: true }).catch(() => {}) }
+}
+
+export class DiskConflict extends Error {
+  constructor(readonly disk: string | null) { super('文件已发生变化，请核对磁盘版本与草稿') }
 }
 
 /** All owned document mutations share a per-path queue, including snapshot + compare + rename. */
@@ -70,23 +75,26 @@ export class DocumentHistory {
     if (!entry) throw new Error('该历史版本不存在或已超过保留数量')
     return entry
   }
-  async write(file: string, content: string, expected?: string, reason = '保存前'): Promise<void> {
+  async write(file: string, content: string, expected?: string | null, reason = '保存前'): Promise<void> {
     if (typeof content !== 'string') throw new Error('文档内容必须是文本')
     await this.serial(file, () => this.writeUnlocked(file, content, expected, reason))
   }
-  private async writeUnlocked(file: string, content: string, expected: string | undefined, reason: string): Promise<void> {
+  private async writeUnlocked(file: string, content: string, expected: string | null | undefined, reason: string): Promise<void> {
     let before: string | undefined, mode = 0o600
     try { before = await fs.readFile(file, 'utf8'); mode = (await fs.stat(file)).mode & 0o777 }
     catch (error) { if (!missing(error)) throw error }
-    if (expected !== undefined && before !== expected) throw new Error('文件已发生变化，请刷新预览后重试')
+    if (expected !== undefined && (before ?? null) !== expected) throw new DiskConflict(before ?? null)
     if (before === content) return
     if (before !== undefined && markdown(file)) await this.captureContent(file, before, reason)
     const temporary = path.join(path.dirname(file), `.${path.basename(file)}.${randomUUID()}.tmp`)
     try {
       await fs.writeFile(temporary, content, { mode, flag: 'wx' })
       const latest = await fs.readFile(file, 'utf8').catch(error => { if (missing(error)) return undefined; throw error })
-      if (latest !== before) throw new Error('文件在保存期间发生变化，已保留外部版本，请重新打开核对')
-      await fs.rename(temporary, file)
+      if (latest !== before) throw new DiskConflict(latest ?? null)
+      if (expected === null) {
+        // The destination may be on a removable drive without hard-link support.
+        await fs.copyFile(temporary, file, constants.COPYFILE_EXCL)
+      } else await fs.rename(temporary, file)
     } finally { await fs.rm(temporary, { force: true }).catch(() => {}) }
   }
   async restore(file: string, id: string, expected: string): Promise<string> {

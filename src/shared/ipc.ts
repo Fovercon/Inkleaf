@@ -13,11 +13,7 @@ export interface TreeNode {
   children?: TreeNode[]
 }
 
-export interface TextHit {
-  path: string
-  line: number
-  text: string
-}
+export type TextHit = import('./knowledge').SearchMatch
 
 export interface OpResult {
   ok: boolean
@@ -29,6 +25,7 @@ export interface ConfirmOptions {
   message: string
   okLabel?: string
 }
+export type SaveFailureChoice = 'stay' | 'retry' | 'copy' | 'discard'
 
 export interface FsEvent {
   event: string
@@ -63,12 +60,14 @@ export interface ImageResolution {
 export const CH = {
   serviceGet: 'services:get', serviceSave: 'services:save', diagramRender: 'services:diagram', diagramTest: 'services:test-diagram',
   modelTest: 'services:test-model', modelRun: 'services:model', modelCancel: 'services:cancel', modelChunk: 'services:chunk',
+  modelDestinationChanged: 'services:model-destination-changed',
   // invoke（renderer -> main）
   dialogOpenFolder: 'dialog:openFolder',
   dialogOpenFile: 'dialog:openFile',
   dialogSaveNewFile: 'dialog:saveNewFile',
   dialogPickImage: 'dialog:pickImage',
   dialogConfirm: 'dialog:confirm',
+  dialogSaveFailure: 'dialog:save-failure',
   libOpen: 'lib:open',
   libClose: 'lib:close',
   libTree: 'lib:tree',
@@ -117,8 +116,11 @@ export const CH = {
   winFile: 'win:file',
   // send-only（renderer -> main）
   rendererReady: 'app:renderer-ready',
+  unloadGuardReady: 'win:unload-guard-ready',
+  unloadPrepared: 'win:unload-prepared',
   // 推送（main -> renderer）
   menu: 'menu',
+  prepareUnload: 'win:prepare-unload',
   openPath: 'open-path',
   fsEvent: 'fs:event',
 } as const

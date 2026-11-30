@@ -182,7 +182,20 @@ window.pluginCenterTest = (async () => {
       document.body.dataset.theme = theme
       const color = (type: string) => getComputedStyle(document.querySelector('.pc-example-preview .md-callout-' + type)!).borderLeftColor
       assert(color('note') !== color('tip') && color('tip') !== color('warning') && color('warning') !== color('danger'), 'Callout colors still overridden')
-      assert(color('warning') === getComputedStyle(document.querySelector('.pc-example-preview .md-callout-warning')!, '::before').color, 'Title and border colors diverged')
+      const warning = document.querySelector('.pc-example-preview .md-callout-warning')!
+      const sample = document.createElement('canvas').getContext('2d')!
+      const luminance = (color: string) => {
+        sample.fillStyle = color; sample.fillRect(0, 0, 1, 1)
+        const [r, g, b] = Array.from(sample.getImageData(0, 0, 1, 1).data).map(c => {
+          const v = c / 255
+          return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4
+        })
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b
+      }
+      luminance(getComputedStyle(document.querySelector('.pc-dialog')!).backgroundColor)
+      const paper = luminance(getComputedStyle(warning).backgroundColor)
+      const title = luminance(getComputedStyle(warning, '::before').color)
+      assert((Math.max(paper, title) + 0.05) / (Math.min(paper, title) + 0.05) >= 4.5, 'Warning title contrast is too low in ' + theme)
     }
     const oldClipboard = navigator.clipboard
     let copied = ''

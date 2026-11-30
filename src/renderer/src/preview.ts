@@ -34,6 +34,7 @@ registerMarkdownPlugin((md) => {
     for (const t of state.tokens) {
       if (t.map && t.nesting !== -1) {
         t.attrSet('data-source-line', String(t.map[0] + 1))
+        t.attrSet('data-source-last-line', String(t.map[1]))
       }
     }
   })
@@ -204,10 +205,12 @@ interface LastRender {
   scroller: HTMLElement
   text: string
   filePath: string | null
+  ready: Promise<void>
+  tasks: Promise<void>[]
+  controller: AbortController
 }
 
 let last: LastRender | null = null
-let renderSeq = 0
 const renderedListeners = new Set<(container: HTMLElement, filePath: string | null) => void>()
 export function onPreviewRendered(listener: (container: HTMLElement, filePath: string | null) => void): () => void {
   renderedListeners.add(listener)
@@ -216,16 +219,33 @@ export function onPreviewRendered(listener: (container: HTMLElement, filePath: s
 
 /** Close-file transitions invalidate every pending render and theme callback. */
 export function clearPreview(container: HTMLElement) {
-  renderSeq++
+  last?.controller.abort()
   last = null
   container.innerHTML = ''
   imageSources.delete(container)
 }
 
-export async function renderPreview(scroller: HTMLElement, container: HTMLElement, text: string, filePath: string | null) {
+function startRender(scroller: HTMLElement, container: HTMLElement, text: string, filePath: string | null): LastRender {
+  last?.controller.abort()
+  const frame: LastRender = { scroller, container, text, filePath, tasks: [], ready: Promise.resolve(), controller: new AbortController() }
+  last = frame
+  frame.ready = renderContent(frame)
+  return frame
+}
+
+export function renderPreview(scroller: HTMLElement, container: HTMLElement, text: string, filePath: string | null) {
+  return startRender(scroller, container, text, filePath).ready
+}
+
+/** Search navigation needs the same revision that produced the source offsets. */
+export function ensurePreview(scroller: HTMLElement, container: HTMLElement, text: string, filePath: string) {
+  if (last?.container === container && last.filePath === filePath && last.text === text) return last.ready
+  return renderPreview(scroller, container, text, filePath)
+}
+
+async function renderContent(frame: LastRender) {
+  const { container, text, filePath } = frame
   ensurePipeline()
-  const seq = ++renderSeq
-  last = { container, scroller, text, filePath }
   const big = text.length > 20000
   const t0 = big ? performance.now() : 0
   const images = prepareImageMarkup(md.render(text))
@@ -235,7 +255,7 @@ export async function renderPreview(scroller: HTMLElement, container: HTMLElemen
     ADD_ATTR: ['target', 'data-source-line', 'id', 'checked', 'disabled'],
   })
   const t2 = big ? performance.now() : 0
-  if (seq !== renderSeq) return // superseded by a newer render
+  if (last !== frame) return
   imageSources.set(container, images.sources)
   container.innerHTML = html
   const t3 = big ? performance.now() : 0
@@ -243,11 +263,12 @@ export async function renderPreview(scroller: HTMLElement, container: HTMLElemen
   const ctx: RenderContext = {
     filePath,
     baseDir: filePath ? filePath.slice(0, filePath.lastIndexOf('/')) : null,
-    isCurrent: () => seq === renderSeq,
+    isCurrent: () => last === frame,
+    trackTask: task => frame.tasks.push(task),
   }
   for (const fn of listPostProcessors()) {
     try { await fn(container, ctx) } catch (err) { console.error('[pipeline] 后处理失败', err) }
-    if (seq !== renderSeq) return
+    if (last !== frame) return
   }
   const tm0 = big ? performance.now() : 0
 
@@ -259,17 +280,51 @@ export async function renderPreview(scroller: HTMLElement, container: HTMLElemen
     if (processor) {
       try { await processor(code.parentElement as HTMLElement, code.textContent ?? '', ctx) }
       catch (err) { console.error('[pipeline] 代码块处理失败', err) }
-      if (seq !== renderSeq) return
+      if (last !== frame) return
     }
   }
 
-  if (seq !== renderSeq) return
+  if (last !== frame) return
   for (const listener of renderedListeners) { try { listener(container, filePath) } catch (error) { console.error(error) } }
   if (big) {
     const t4 = performance.now()
     console.log(
       `[perf] render ${(text.length / 1024) | 0}KB parse=${(t1 - t0) | 0}ms sanitize=${(t2 - t1) | 0}ms dom=${(tm0 - t3) | 0}ms mermaid=${(t4 - tm0) | 0}ms total=${(t4 - t0) | 0}ms`,
     )
+  }
+}
+
+/** Take a single document revision, including diagram processors that run after paint. */
+export async function snapshotForExport(scroller: HTMLElement, container: HTMLElement, text: string, filePath: string, retry: boolean) {
+  const matches = (frame: LastRender | null): frame is LastRender =>
+    !!frame && frame.container === container && frame.filePath === filePath && frame.text === text
+  let frame = !retry && matches(last) ? last : startRender(scroller, container, text, filePath)
+  const deadline = performance.now() + 30000
+  for (;;) {
+    const signal = frame.controller.signal
+    let timer: number | undefined
+    let finishWait!: () => void
+    const interrupted = new Promise<void>(resolve => { finishWait = resolve })
+    signal.addEventListener('abort', finishWait, { once: true })
+    let timedOut = false
+    timer = window.setTimeout(() => { timedOut = true; finishWait() }, Math.max(0, deadline - performance.now()))
+    const tasks = frame.tasks
+    try {
+      await Promise.race([frame.ready.then(() => Promise.all(tasks)), interrupted])
+    } finally {
+      window.clearTimeout(timer)
+      signal.removeEventListener('abort', finishWait)
+    }
+    if (last !== frame) {
+      if (!matches(last)) throw new Error('文档已切换或正文已更改，请重新导出。')
+      frame = last
+      continue
+    }
+    const snapshot = container.cloneNode(true) as HTMLElement
+    const failed = snapshot.querySelectorAll('.diagram-status.error, .mermaid-error').length
+    const problem = timedOut ? '预览仍有内容未完成渲染。' : failed ? `有 ${failed} 张图表渲染失败。` : ''
+    snapshot.querySelectorAll('.diagram-status, .mermaid-error-msg').forEach(hint => hint.remove())
+    return { snapshot, problem }
   }
 }
 
@@ -280,16 +335,14 @@ onThemeChange(async () => {
   // render into the content container (#preview) — rendering into the scroller would
   // destroy the container element itself and detach it from the document
   const previous = last
-  const seq = renderSeq
   const { scroller, container, text, filePath } = previous
   const scroll = scroller.scrollTop
   const mermaid = await getMermaid()
-  if (last !== previous || renderSeq !== seq) return
+  if (last !== previous) return
   mermaid.initialize(mermaidInitOptions())
-  const render = renderPreview(scroller, container, text, filePath)
-  const themeSeq = renderSeq
-  await render
-  if (renderSeq === themeSeq) scroller.scrollTop = scroll
+  const render = startRender(scroller, container, text, filePath)
+  await render.ready
+  if (last === render) scroller.scrollTop = scroll
 })
 
 export function handleLinkClick(scroller: HTMLElement, container: HTMLElement, onOpenMd: (path: string) => void) {
