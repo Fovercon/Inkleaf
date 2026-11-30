@@ -79,6 +79,7 @@ export class FileTree {
       this.hideMenu()
     }
     this.render()
+    return this.documentCount
   }
 
   get hasDocuments(): boolean { return this.documentCount > 0 }
