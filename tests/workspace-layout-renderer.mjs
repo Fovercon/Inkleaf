@@ -85,17 +85,36 @@ app.whenReady().then(async()=>{
  const chapters='# Overview\n\n'+chapterBody+'## Detail\n\n'+chapterBody+'# Last chapter\n\nEnd.'
  await Promise.all([fs.writeFile(outlineA,chapters),fs.writeFile(outlineB,chapters)])
  const openOutlineFile=p=>run('__layout.openFile('+JSON.stringify(p)+')')
- const selected=id=>'document.querySelector("#outline .active")?.dataset.id==='+JSON.stringify(id)
+ const expectSection=async id=>{
+   try { await until('document.querySelector("#outline .active")?.dataset.id==='+JSON.stringify(id)) }
+   catch(error) {
+     const geometry=await run('(()=>{const s=__layout.previewScroll;return {active:__layout.outlineNav.querySelector(".active")?.dataset.id,scroll:s.scrollTop,viewport:[s.getBoundingClientRect().top,s.clientHeight,s.scrollHeight],headings:[...__layout.preview.querySelectorAll("h1,h2")].map(h=>[h.id,h.getBoundingClientRect().top])}})()')
+     throw Error(error.message+'; '+JSON.stringify(geometry))
+   }
+ }
  const disclosure='#outline [data-id="overview"] .ol-disc'
+ // X11 needs a mapped window to deliver the compositor frames that dispatch native scroll events.
+ win.showInactive()
+ await run('if(!__layout.getState().collapsed.editor)document.getElementById("btn-toggle-editor").click()')
+ await until('__layout.getState().collapsed.editor && !__layout.getState().collapsed.preview')
  await openOutlineFile(outlineA)
- await until(selected('overview'))
+ await run('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))')
+ await expectSection('overview')
  await run('__layout.preview.querySelector("#detail").scrollIntoView({block:"start"})')
- await until(selected('detail'))
+ await expectSection('detail')
+ // Repeat from the top with both panes visible so editor scroll sync is also exercised.
+ await run('document.getElementById("btn-toggle-editor").click()')
+ await until('!__layout.getState().collapsed.editor && !__layout.getState().collapsed.preview')
+ await run('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))')
+ await run('__layout.previewScroll.scrollTop=0')
+ await expectSection('overview')
+ await run('__layout.preview.querySelector("#detail").scrollIntoView({block:"start"})')
+ await expectSection('detail')
  await run('document.querySelector('+JSON.stringify(disclosure)+').click()')
- await until(selected('overview'))
+ await expectSection('overview')
  assert.equal(await run('!!document.querySelector("#outline [data-id=detail]")'),false)
  await run('__layout.previewScroll.scrollTop=__layout.previewScroll.scrollHeight')
- await until(selected('last-chapter'))
+ await expectSection('last-chapter')
  await openOutlineFile(outlineB)
  assert.equal(await run('document.querySelector('+JSON.stringify(disclosure)+').getAttribute("aria-expanded")'),'true')
  await openOutlineFile(outlineA)
