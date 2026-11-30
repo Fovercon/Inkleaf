@@ -82,6 +82,20 @@ async function renderDiagram(pre: HTMLElement, source: string, ctx: RenderContex
     if (plantuml) { const button = element('button', '配置 PlantUML 服务'); button.onclick = () => openServiceSettings('diagram'); hint.append(' ', button) }
   }
 }
+/** The plugin gallery previews the bundled DOT example without a document or network service. */
+export async function renderGraphvizExample(target: HTMLElement, source: string) {
+  target.textContent = '正在渲染离线示例…'
+  try {
+    const svg = safeDiagram(await dot(source, () => target.isConnected))
+    if (target.isConnected) {
+      const figure = element('figure', '', 'code-diagram')
+      figure.append(svg); target.replaceChildren(figure)
+    }
+  } catch (error) {
+    if (target.isConnected) target.textContent = error instanceof Error ? error.message : '离线示例渲染失败'
+  }
+}
+
 export function registerDiagramPlugins(onChange: () => void) {
   const changed = () => { plantRevision++; plantCache.clear(); onChange() }
   window.addEventListener('inkleaf-services-changed', event => {
@@ -91,15 +105,20 @@ export function registerDiagramPlugins(onChange: () => void) {
   for (const plantuml of [false, true]) {
     const id = plantuml ? 'bundled.plantuml' : 'bundled.graphviz'
     const command = `${id}.settings`
-    registerBundledPlugin(id, { id, name: plantuml ? 'PlantUML 图表' : 'Graphviz 图表', version: plantuml ? '1.2.0' : '1.0.0', author: 'Inkleaf', category: '图表',
+    registerBundledPlugin(id, { id, name: plantuml ? 'PlantUML 图表' : 'Graphviz 图表', version: plantuml ? '1.2.0' : '1.1.0', author: 'Inkleaf', category: '图表',
       description: plantuml ? '渲染 PlantUML 图表，内置官方和 Kroki 免费服务预设，也可连接本机服务。' : '离线渲染 DOT 流程、依赖、结构和算法图。',
       usage: plantuml ? '使用 plantuml 或 puml 围栏。在图表服务中选择官方 / Kroki 免费服务或填写本机地址，保存后代码将发送给所选服务。支持 !include <C4/C4_Container> 等标准库引用。' : '使用 dot 或 graphviz 围栏，无需网络。大图或语法错误会保留源码。',
       examples: [{ title: '基础示例', markdown: plantuml ? '```plantuml\n@startuml\nAlice -> Bob: Hello\nBob --> Alice: OK\n@enduml\n```' : '```dot\ndigraph { Start -> Check; Check -> Done [label="yes"]; Check -> Start [label="retry"]; }\n```' }],
-      changelog: [...(plantuml ? [{ version: '1.2.0', notes: '支持渲染器自带标准库和官方 C4 示例引用。' }, { version: '1.1.0', notes: '官方与 Kroki 免费服务预设、独立协议、固定样例连接测试。' }] : []), { version: '1.0.0', notes: '首次支持图表渲染、净化 SVG、错误提示和查看源码。' }],
-      contributes: { commands: [{ id: command, title: '图表服务设置…' }] }, permissions: ['render', 'commands'],
+      changelog: [...(plantuml ? [{ version: '1.2.0', notes: '支持渲染器自带标准库和官方 C4 示例引用。' }, { version: '1.1.0', notes: '官方与 Kroki 免费服务预设、独立协议、固定样例连接测试。' }] : [{ version: '1.1.0', notes: '可在插件中心查看离线渲染的 DOT 示例。' }]), { version: '1.0.0', notes: '首次支持图表渲染、净化 SVG、错误提示和查看源码。' }],
+      contributes: { commands: plantuml ? [{ id: command, title: 'PlantUML 服务设置…' }] : [] }, permissions: plantuml ? ['render', 'commands'] : ['render'],
     }, ink => {
-      ink.commands.register({ id: command, title: '图表服务设置…', run: () => openServiceSettings('diagram') })
-      for (const lang of plantuml ? ['plantuml', 'puml'] : ['dot', 'graphviz']) ink.pipeline.registerCodeBlockProcessor(lang, (pre, source, ctx) => { void renderDiagram(pre, source, ctx, plantuml) })
+      if (plantuml) ink.commands.register({ id: command, title: 'PlantUML 服务设置…', run: () => openServiceSettings('diagram') })
+      for (const lang of plantuml ? ['plantuml', 'puml'] : ['dot', 'graphviz']) {
+        ink.pipeline.registerCodeBlockProcessor(lang, (pre, source, ctx) => {
+          const rendering = renderDiagram(pre, source, ctx, plantuml)
+          ctx.trackTask?.(rendering)
+        })
+      }
     })
   }
 }

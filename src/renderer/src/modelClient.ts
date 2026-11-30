@@ -1,11 +1,12 @@
 /** App-level model capability. UI and trusted bundled features share this client;
  * transport, validation, rate limits and credentials remain in the main process. */
-import type { ModelRequest } from '../../shared/services'
+import type { ModelDestination, ModelRequest } from '../../shared/services'
 
 interface Active { id: string; cancelled: boolean; done: Promise<unknown> }
 let active: Active | undefined
 export function createModelSession() {
   let disposed = false, own: Active | undefined
+  let destination: ModelDestination | undefined
   return {
     async run(request: Omit<ModelRequest, 'id'>, onText: (text: string) => void): Promise<string> {
       if (disposed) throw new Error('会话已关闭')
@@ -20,7 +21,14 @@ export function createModelSession() {
         if (disposed || job.cancelled || chunk.id !== job.id) return
         output += chunk.text; onText(output)
       })
-      job.done = window.mdr.runModel({ ...request, id: job.id })
+      job.done = (async () => {
+        if (!destination) {
+          const { provider, endpoint } = await window.mdr.serviceSettings()
+          destination = { provider, endpoint }
+        }
+        if (disposed || job.cancelled) throw new Error('请求已取消')
+        return window.mdr.runModel({ ...request, id: job.id, destination })
+      })()
       try {
         const result = await job.done as string
         if (disposed || job.cancelled) throw new Error('请求已取消')

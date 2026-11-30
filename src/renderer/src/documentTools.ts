@@ -1,5 +1,8 @@
 import { readProperties, editProperties, type PropertyChange, type PropertyValue } from '../../shared/markdown-tools'
 import { element, input, toolDialog } from './toolDialog'
+import { lineDiff } from './lineDiff'
+
+export { lineDiff } from './lineDiff'
 
 export interface DocumentToolsContext {
   selection(): { from: number; to: number }
@@ -11,18 +14,6 @@ export interface DocumentToolsContext {
   content(): string
   save(): Promise<void>
   mutate<T>(operation: () => Promise<T>, paths: string[]): Promise<T>
-}
-
-export function lineDiff(before: string, after: string): string {
-  const a = before.split(/\r?\n/), b = after.split(/\r?\n/)
-  let start = 0, end = 0
-  while (start < Math.min(a.length, b.length) && a[start] === b[start]) start++
-  while (end < Math.min(a.length, b.length) - start && a[a.length - end - 1] === b[b.length - end - 1]) end++
-  if (start === a.length && start === b.length) return '内容相同'
-  return [ ...a.slice(Math.max(0, start - 3), start).map(l => '  ' + l),
-    ...a.slice(start, a.length - end).map(l => '− ' + l),
-    ...b.slice(start, b.length - end).map(l => '+ ' + l),
-    ...b.slice(b.length - end, b.length - end + 3).map(l => '  ' + l)].join('\n')
 }
 
 export function openHistory(ctx: DocumentToolsContext) {

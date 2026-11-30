@@ -1,7 +1,7 @@
 import { getState, saveState, type UiState } from './state'
 import { element, input, toolDialog } from './toolDialog'
 import { baseName } from './util'
-export interface LibraryWorkspace { tabs: string[]; activeIndex: number; expanded: string[] }
+export interface LibraryWorkspace { tabs: string[]; activeIndex: number; expanded: string[]; home?: boolean }
 export type Layout = Pick<UiState, 'collapsed' | 'widths' | 'focusMode' | 'typewriter'>
 interface LibraryVisit { openedAt: number; documents: number }
 interface WorkspaceStore { version: 1; recent: string[]; visits?: Record<string, LibraryVisit>; libraries: Record<string, LibraryWorkspace>; layouts: Record<string, Layout> }
@@ -36,7 +36,7 @@ export function libraryWorkspace(root: string): LibraryWorkspace | undefined {
   const value = read().libraries[root]
   if (!value || !Array.isArray(value.tabs) || !Array.isArray(value.expanded)) return undefined
   const inside = (p: string) => typeof p === 'string' && p.startsWith(root === '/' ? '/' : root + '/')
-  return { tabs: value.tabs.filter(inside), activeIndex: value.activeIndex, expanded: value.expanded.filter(inside) }
+  return { tabs: value.tabs.filter(inside), activeIndex: value.activeIndex, expanded: value.expanded.filter(inside), home: value.home === true }
 }
 export function openLibraries(open: (root: string) => Promise<boolean>, choose: () => Promise<void>) {
   const d = toolDialog('最近书库')

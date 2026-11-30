@@ -63,7 +63,7 @@
 .ink-update-footer { flex: none; padding: 16px 24px 18px; border-top: 1px solid var(--border); background: var(--panel); }
 .ink-update-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
 .ink-update-button { min-height: 34px; padding: 8px 13px; border: 1px solid transparent; border-radius: 8px; font-size: 11px; line-height: 1.4; transition: background .15s, border-color .15s; }
-.ink-update-primary { color: var(--bg); border-color: var(--accent); background: var(--accent); font-weight: 600; }
+.ink-update-primary { color: var(--on-accent); border-color: var(--accent); background: var(--accent); font-weight: 600; }
 .ink-update-primary:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 90%, var(--text)); }
 .ink-update-secondary { color: var(--text); border-color: var(--border-strong); background: var(--bg); }
 .ink-update-secondary:hover:not(:disabled) { background: var(--hover); }

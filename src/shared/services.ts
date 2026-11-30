@@ -25,5 +25,10 @@ export interface ServiceSettingsInput {
   rememberKey?: boolean
 }
 export type ModelConnectionInput = Pick<ServiceSettingsInput, 'provider' | 'endpoint' | 'model' | 'key'>
+export type ModelDestination = Pick<ServiceSettings, 'provider' | 'endpoint'>
+export function sameModelDestination(a: ModelDestination, b: ModelDestination): boolean {
+  return a.provider === b.provider && a.endpoint === b.endpoint
+}
 export interface ModelRequest { id: string; action: ModelAction; text: string; language?: string; question?: string; history?: ModelMessage[] }
+export interface BoundModelRequest extends ModelRequest { destination: ModelDestination }
 export interface ModelChunk { id: string; text: string }

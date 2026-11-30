@@ -9,7 +9,7 @@ const root=process.cwd(), temp=await mkdtemp(path.join(tmpdir(),'inkleaf-layout-
 try {
  await symlink(path.join(root,'node_modules'),path.join(temp,'node_modules'),'dir')
  const hooks=`\nimport {registerPostProcessor,removePostProcessor} from './pipeline';
- Object.assign(window,{__layout:{runtime,editor,getState,saveState,applyLayout,openFile,renderPreview,preview,previewScroll,outlineNav,setTheme,registerPostProcessor,removePostProcessor,onPreviewRendered}});`
+ Object.assign(window,{__layout:{runtime,editor,getState,saveState,applyLayout,openFile,renderPreview,preview,previewScroll,outlineNav,setTheme,toggleFocusMode,registerPostProcessor,removePostProcessor,onPreviewRendered}});`
  await build({stdin:{contents:await readFile('src/renderer/src/main.ts','utf8')+hooks,resolveDir:path.join(root,'src/renderer/src'),loader:'ts'},bundle:true,platform:'browser',format:'esm',splitting:true,outdir:temp,entryNames:'renderer',loader:{'.woff2':'file','.woff':'file','.ttf':'file'},logLevel:'silent'})
  await build({entryPoints:{host:'src/main/ipc.ts',preload:'src/preload/index.ts'},bundle:true,platform:'node',format:'cjs',outdir:temp,outExtension:{'.js':'.cjs'},external:['electron','chokidar'],logLevel:'silent'})
  await writeFile(path.join(temp,'index.html'),await readFile('src/renderer/index.html'))
@@ -17,14 +17,19 @@ try {
 const {app,BrowserWindow,ipcMain}=require('electron'),fs=require('node:fs/promises'),path=require('node:path'),assert=require('node:assert/strict')
 const temp=process.argv[2],lib=path.join(temp,'library'),file=path.join(lib,'A.md'),other=path.join(lib,'B.md')
 app.setPath('userData',path.join(temp,'profile'))
-const {registerIpc,flushSessionWrites}=require(path.join(temp,'host.cjs'))
+const {registerIpc,flushSessionWrites,stopWatch}=require(path.join(temp,'host.cjs'))
 let win,release,mode='delayed',code=0;const checks=[]
 app.on('window-all-closed',()=>{});app.on('will-quit',()=>{if(code)app.exit(code)})
 const run=s=>win.webContents.executeJavaScript(s).catch(e=>{throw Error(e.message+'; expression='+s)})
 const until=async(s)=>{for(let i=0;i<300;i++){if(await run(s))return;await new Promise(r=>setTimeout(r,20))}throw Error('Timed out: '+s)}
 const measure=()=>run('(()=>{const rect=id=>document.getElementById(id).getBoundingClientRect().width;return {right:rect("right-panes"),doc:rect("doc-wrap"),preview:rect("preview-pane"),height:__layout.previewScroll.scrollHeight,backlinks:document.querySelectorAll(".backlink-item").length}})()')
 const launch=async()=>{const ready=new Promise(r=>ipcMain.once('app:renderer-ready',r));win=new BrowserWindow({width:1360,height:880,show:false,webPreferences:{preload:path.join(temp,'preload.cjs'),contextIsolation:true,sandbox:true,backgroundThrottling:false}});win.webContents.on('console-message',(_e,_l,m)=>console.log('LAYOUT_RENDERER',m));await win.loadFile(path.join(temp,'index.html'));await ready}
-const finish=c=>{code=c;for(const w of BrowserWindow.getAllWindows())w.destroy();app.quit()}
+const finish=async c=>{
+ code=c
+ for(const w of BrowserWindow.getAllWindows())w.destroy()
+ await Promise.all([stopWatch(),flushSessionWrites()])
+ app.quit()
+}
 app.whenReady().then(async()=>{
  const timer=setTimeout(()=>{console.error('LAYOUT_UI timed out');finish(1)},60000)
  await fs.mkdir(lib,{recursive:true});await fs.mkdir(app.getPath('userData'),{recursive:true})
@@ -65,6 +70,71 @@ app.whenReady().then(async()=>{
  await until('__completed.some(p=>p.endsWith("B.md"))')
  await run('__release();__pending');assert.match(await run('__layout.preview.querySelector("h1").textContent'),/Current B/);assert.match(await run('__layout.outlineNav.textContent'),/Current B/);assert.doesNotMatch(await run('__layout.outlineNav.textContent'),/Current A/)
  checks.push('theme render during a delayed document render retains the current document and outline')
+ await run('__layout.toggleFocusMode()')
+ await until('document.querySelector("#preview > .focus-active")')
+ assert.equal(await run('getComputedStyle(document.querySelector("#preview > .focus-active")).opacity'), '1')
+ await run('document.body.insertAdjacentHTML("beforeend",'+JSON.stringify('<section class="model-answer md-preview"><p id="ai-response-probe">Test reply</p></section>')+')')
+ assert.equal(await run('getComputedStyle(document.querySelector("#ai-response-probe")).opacity'), '1')
+ await run('__layout.openFile('+JSON.stringify(file)+')')
+ await until('document.querySelector("#preview > .focus-active") && __layout.preview.querySelector("h1")?.textContent==="Current A"')
+ await run('__layout.toggleFocusMode();document.querySelector("#ai-response-probe").parentElement.remove()')
+ checks.push('focus locates a paragraph in a short note and after navigation, without dimming AI replies')
+
+ const outlineA=path.join(lib,'outline-a.md'),outlineB=path.join(lib,'outline-b.md')
+ const chapterBody='A paragraph of reading material.\n\n'.repeat(24)
+ const chapters='# Overview\n\n'+chapterBody+'## Detail\n\n'+chapterBody+'# Last chapter\n\nEnd.'
+ await Promise.all([fs.writeFile(outlineA,chapters),fs.writeFile(outlineB,chapters)])
+ const openOutlineFile=p=>run('__layout.openFile('+JSON.stringify(p)+')')
+ const selected=id=>'document.querySelector("#outline .active")?.dataset.id==='+JSON.stringify(id)
+ const disclosure='#outline [data-id="overview"] .ol-disc'
+ await openOutlineFile(outlineA)
+ await until(selected('overview'))
+ await run('__layout.preview.querySelector("#detail").scrollIntoView({block:"start"})')
+ await until(selected('detail'))
+ await run('document.querySelector('+JSON.stringify(disclosure)+').click()')
+ await until(selected('overview'))
+ assert.equal(await run('!!document.querySelector("#outline [data-id=detail]")'),false)
+ await run('__layout.previewScroll.scrollTop=__layout.previewScroll.scrollHeight')
+ await until(selected('last-chapter'))
+ await openOutlineFile(outlineB)
+ assert.equal(await run('document.querySelector('+JSON.stringify(disclosure)+').getAttribute("aria-expanded")'),'true')
+ await openOutlineFile(outlineA)
+ assert.equal(await run('document.querySelector('+JSON.stringify(disclosure)+').getAttribute("aria-expanded")'),'false')
+ await flushSessionWrites();win.destroy();await launch()
+ await until('typeof __layout!=="undefined" && __layout.runtime.currentFile==='+JSON.stringify(outlineA)+' && !!document.querySelector("#outline .ol-disc")')
+ assert.equal(await run('document.querySelector('+JSON.stringify(disclosure)+').getAttribute("aria-expanded")'),'false')
+ checks.push('outline follows the scroller, highlights a folded ancestor and the final chapter, and remembers folds per file after restart')
+
+ const luminance = value => {
+   const channels = value.match(/[\d.]+/g).slice(0, 3).map(x => Number(x) / 255)
+   const linear = channels.map(x => x <= .04045 ? x / 12.92 : ((x + .055) / 1.055) ** 2.4)
+   return linear[0] * .2126 + linear[1] * .7152 + linear[2] * .0722
+ }
+ const contrast = ([text, background]) => {
+   const a = luminance(text), b = luminance(background)
+   return (Math.max(a, b) + .05) / (Math.min(a, b) + .05)
+ }
+ await run('document.getElementById("btn-settings").click()')
+ await until('document.querySelector("#app-settings:popover-open")')
+ for (const theme of ['light','sepia','green','dark']) {
+   await run('document.querySelector("#theme-choice").value='+JSON.stringify(theme)+';document.querySelector("#theme-choice").dispatchEvent(new Event("change"))')
+   assert.equal(await run('document.body.dataset.theme'),theme)
+   const primary = await run('(()=>{const s=getComputedStyle(document.querySelector("#empty-open-folder"));return [s.color,s.backgroundColor]})()')
+   assert.ok(contrast(primary) >= 4.5, theme + ' primary ' + primary)
+   await run('__layout.editor.onDirtyChange(true)')
+   const saveColors = () => run('[getComputedStyle(document.querySelector("#save-state")).color,getComputedStyle(document.querySelector("#statusbar")).backgroundColor]')
+   const pending = await saveColors()
+   await run('__layout.editor.onSaveError(new Error("disk full"))')
+   const failed = await saveColors()
+   assert.notEqual(pending[0], failed[0], theme)
+   assert.ok(contrast(pending)>=4.5 && contrast(failed)>=4.5, theme + ' status ' + [pending,failed])
+   assert.equal(await run('document.querySelector("#save-retry").hidden'),false)
+   await run('__layout.editor.onDirtyChange(false)')
+   assert.equal(await run('document.querySelector("#save-retry").hidden'),true)
+ }
+ await run('document.querySelector("#app-settings").hidePopover()')
+ checks.push('all four palettes keep primary and save-status text legible, with a separate retry action')
+
  await fs.mkdir(path.join(process.cwd(),'verify'),{recursive:true});await fs.writeFile(path.join(process.cwd(),'verify','workspace-layout.png'),(await win.webContents.capturePage()).toPNG())
  console.log('LAYOUT_UI PASS '+JSON.stringify({checks}));clearTimeout(timer);finish(0)
 }).catch(e=>{console.error(e);finish(1)})

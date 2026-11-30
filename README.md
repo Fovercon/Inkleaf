@@ -79,7 +79,7 @@ Inkleaf 是一款面向 macOS 与 Linux 的 Markdown 阅读与编辑器。暖白
 
 新增工具统一位于右上角 **创作与知识工具**。操作方式、数据保留与恢复规则见 [创作与知识管理指南](docs/KNOWLEDGE.md)。这些功能包含在 0.5.2 及更新正式版中，可从 Releases 下载，或在软件内检查更新。
 
-阅读区域可通过工具栏 **排版** 调整。图表、模型连接与选文交互的设置和数据规则见 [阅读与服务指南](docs/READING-AND-SERVICES.md)。Graphviz 离线可用，PlantUML 可连接图表服务；0.5.4 增加官方 / Kroki 免费服务预设、应用级 **模型** 设置，以及独立的划词翻译与 AI 问询插件。模型只需配置一次，翻译与问询插件可分别启停。
+点击工具栏 **排版** 调整正文宽度和留白。**设置** 中可选择主题、配置共享模型连接和 PlantUML 服务。Graphviz 在本机渲染。翻译与问询插件可分别启停，选中文字即可使用，也可从阅读栏打开问询。详见 [阅读与服务指南](docs/READING-AND-SERVICES.md)。
 
 ## 常用快捷键
 
@@ -92,7 +92,8 @@ Inkleaf 是一款面向 macOS 与 Linux 的 Markdown 阅读与编辑器。暖白
 | 新标签页打开文件 | `⌘ T` | `Ctrl T` |
 | 关闭标签页 | `⌘ ⇧ W` | `Ctrl Shift W` |
 | 显示 / 隐藏书库 | `⌘ \` | `Ctrl \` |
-| 导出 PDF / HTML | `⌘ ⇧ P` / `⌘ ⇧ H` | `Ctrl Shift P` / `Ctrl Shift H` |
+| 导出 PDF / HTML | `⌘ ⇧ P` / `⌘ ⇧ E` | `Ctrl Shift P` / `Ctrl Shift E` |
+| 回到首页，保留打开的标签 | `⌘ ⇧ H` | `Ctrl Shift H` |
 | 专注模式 | `⌘ ⇧ D` | `Ctrl Shift D` |
 
 ## 软件更新

@@ -5,10 +5,13 @@
  */
 import { getState, saveState } from './state'
 
+let refreshHighlight: (() => void) | undefined
+
 export function applyFocusModes() {
   const s = getState()
   document.body.classList.toggle('focus-mode', s.focusMode)
   document.body.classList.toggle('typewriter-mode', s.typewriter)
+  refreshHighlight?.()
 }
 
 export function toggleFocusMode() {
@@ -28,19 +31,32 @@ export function toggleTypewriter() {
 /** 在预览容器上标记"当前阅读位置"的块级元素（仅在专注模式下产生视觉差） */
 export function setupFocusHighlight(scroller: HTMLElement, container: HTMLElement) {
   let active: Element | null = null
+  let frame = 0
   const mark = () => {
-    if (!getState().focusMode) return
-    const mid = scroller.getBoundingClientRect().top + scroller.clientHeight / 2
+    frame = 0
     let target: Element | null = null
-    for (const el of container.children) {
-      if (el instanceof HTMLElement && el.getBoundingClientRect().top <= mid) target = el
-      else break
+    if (getState().focusMode && scroller.clientHeight) {
+      const mid = scroller.getBoundingClientRect().top + scroller.clientHeight / 2
+      for (const el of container.children) {
+        const rect = el.getBoundingClientRect()
+        if (!rect.height) continue
+        if (rect.top > mid && target) break
+        target = el
+      }
     }
     if (target === active) return
     active?.classList.remove('focus-active')
     active = target
     active?.classList.add('focus-active')
   }
-  scroller.addEventListener('scroll', () => requestAnimationFrame(mark), { passive: true })
+  const schedule = () => {
+    if (getState().focusMode && !frame) frame = requestAnimationFrame(mark)
+  }
+  refreshHighlight = () => { cancelAnimationFrame(frame); mark() }
+  scroller.addEventListener('scroll', schedule, { passive: true })
+  new MutationObserver(schedule).observe(container, { childList: true })
+  const resize = new ResizeObserver(schedule)
+  resize.observe(scroller)
+  resize.observe(container)
   mark()
 }

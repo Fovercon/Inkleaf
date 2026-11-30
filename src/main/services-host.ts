@@ -1,8 +1,8 @@
-import { app, ipcMain, safeStorage, type IpcMainInvokeEvent, type WebContentsDidStartNavigationEventParams } from 'electron'
+import { app, BrowserWindow, ipcMain, safeStorage, type IpcMainInvokeEvent, type WebContentsDidStartNavigationEventParams } from 'electron'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { CH } from '../shared/ipc'
-import type { ModelConnectionInput, ModelRequest, ServiceSettings, ServiceSettingsInput, DiagramProvider } from '../shared/services'
+import { sameModelDestination, type ModelConnectionInput, type BoundModelRequest, type ServiceSettings, type ServiceSettingsInput, type DiagramProvider } from '../shared/services'
 import { modelPayload, modelStream, diagramPath, readBounded, serviceUrl, validateSettings } from './service-core'
 
 interface Stored { plantumlUrl: string; diagramProvider?: 'plantuml' | 'kroki'; provider: 'compatible' | 'ollama'; endpoint: string; model: string; encryptedKey?: string }
@@ -59,7 +59,13 @@ async function save(input: ServiceSettingsInput) {
   await fs.mkdir(path.dirname(file()), { recursive: true })
   const temp = file() + '.tmp'
   await fs.writeFile(temp, JSON.stringify(next), { mode: 0o600 }); await fs.chmod(temp, 0o600); await fs.rename(temp, file())
-  settings = next; key = nextKey; storage = nextStorage; return view()
+  const destinationChanged = !sameModelDestination(settings, next)
+  settings = next; key = nextKey; storage = nextStorage
+  if (destinationChanged) {
+    for (const job of jobs.values()) job.abort.abort()
+    for (const win of BrowserWindow.getAllWindows()) win.webContents.send(CH.modelDestinationChanged)
+  }
+  return view()
 }
 function networkError(error: unknown, signal: AbortSignal) {
   if (signal.aborted) return new Error('请求已取消或超时，请重试')
@@ -151,8 +157,9 @@ export function registerServiceIpc() {
   ipcMain.handle(CH.modelCancel, (event, id: string) => {
     trust(event); const job = jobs.get(event.sender.id); if (job?.id === id) job.abort.abort()
   })
-  ipcMain.handle(CH.modelRun, async (event, input: ModelRequest) => {
+  ipcMain.handle(CH.modelRun, async (event, input: BoundModelRequest) => {
     trust(event); await load()
+    if (!input?.destination || !sameModelDestination(input.destination, settings)) throw new Error('模型服务已更换，请重新选择文字开始会话')
     const payload = modelPayload(settings, input)
     if (!settings.endpoint || !settings.model) throw new Error('请先配置模型服务地址和模型名称')
     return requestCompletion(event, { ...settings, key }, payload, input.id)

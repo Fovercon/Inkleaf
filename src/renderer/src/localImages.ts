@@ -139,7 +139,7 @@ function bindImage(img: HTMLImageElement, source: string, container: HTMLElement
   }
 
   img.dataset.imageStatus = 'resolving'
-  void (async () => {
+  const resolving = (async () => {
     const result = await resolve()
     if (!current()) return
     if (result.error || !result.url || !/^mdasset:\/\//i.test(result.url)) { showFailure(result); return }
@@ -152,4 +152,5 @@ function bindImage(img: HTMLImageElement, source: string, container: HTMLElement
       else void diagnose()
     }
   })()
+  ctx.trackTask?.(resolving)
 }

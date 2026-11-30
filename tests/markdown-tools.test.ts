@@ -1,6 +1,67 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readProperties, editProperties } from '../src/shared/markdown-tools'
+import { lineDiff } from '../src/renderer/src/documentTools'
+
+test('history and replace previews show distant changes in separate, contextual hunks', () => {
+  const lines = Array.from({ length: 100 }, (_, i) => `段落 ${i + 1}`)
+  const changed = [...lines]
+  changed[1] = '修订一'
+  changed[98] = '修订二'
+  const diff = lineDiff(lines.join('\n'), changed.join('\n'))
+  assert.deepEqual(diff.split('\n').filter(line => /^[−+] /.test(line)), [
+    '− 段落 2', '+ 修订一', '− 段落 99', '+ 修订二',
+  ])
+  assert.match(diff, /原文第 1–5 行/)
+  assert.match(diff, /原文第 96–100 行/)
+  assert.match(diff, /  段落 5\n/)
+  assert.doesNotMatch(diff, /段落 50\b/)
+})
+
+test('line previews distinguish an empty document, empty lines and line endings', () => {
+  assert.equal(lineDiff('相同', '相同'), '内容相同')
+  assert.equal(lineDiff('行\r\n', '行\n'), '仅换行符格式不同')
+  assert.match(lineDiff('', '新增\n'), /^\+ 新增$/m)
+  assert.doesNotMatch(lineDiff('', '新增\n'), /^− /m)
+  assert.match(lineDiff('移除\n', ''), /^− 移除$/m)
+  assert.match(lineDiff('行\n', '行\n\n'), /^\+ $/m)
+  assert.match(lineDiff('末行', '末行\n'), /文件末尾无换行/)
+})
+
+test('large sparse edits keep a compact exact preview', () => {
+  const lines = Array.from({ length: 20_000 }, (_, i) => `段落 ${i}`)
+  const changed = [...lines]
+  changed.splice(300, 0, '插入一行')
+  changed.splice(19_000, 1)
+  const diff = lineDiff(lines.join('\n'), changed.join('\n'))
+  assert.deepEqual(diff.split('\n').filter(line => /^[−+] /.test(line)), ['+ 插入一行', '− 段落 18999'])
+  assert.ok(diff.length < 500)
+})
+
+test('an over-budget comparison labels bounded excerpts from both versions', () => {
+  const oldText = Array.from({ length: 1100 }, (_, i) => `原段落 ${i}`).join('\n')
+  const newText = Array.from({ length: 1100 }, (_, i) => `新段落 ${i}`).join('\n')
+  const diff = lineDiff(oldText, newText)
+  assert.match(diff, /仅展示.*节选/)
+  assert.match(diff, /原段落 1099/)
+  assert.match(diff, /新段落 1099/)
+  assert.ok(diff.length < 5200)
+  assert.ok(diff.split('\n').length < 100)
+})
+
+test('a long paragraph preview centers on the changed text, including at a line boundary', () => {
+  const prefix = '正文'.repeat(50_000), suffix = '内容'.repeat(50_000)
+  const diff = lineDiff(prefix + '甲' + suffix, prefix + '乙' + suffix)
+  assert.match(diff, /^− .*甲.*$/m)
+  assert.match(diff, /^\+ .*乙.*$/m)
+  assert.match(diff, /〔省略〕/)
+  assert.ok(diff.length < 600)
+  const blankLines = '\n'.repeat(210_000)
+  const over = lineDiff(blankLines + '原结尾', blankLines + '新结尾')
+  assert.match(over, /原结尾/)
+  assert.match(over, /新结尾/)
+  assert.ok(over.split('\n').length < 100)
+})
 test('property edits preserve unrelated YAML comments, complex values, CRLF and body bytes', () => {
   const source = '---\r\n# first\r\ntitle: Old # keep\r\ncomplex:\r\n  foo: [1, 2] # nested\r\ntags: [a, b]\r\n---\r\n\r\n# Body\r\n'
   const result = editProperties(source, [{ key: 'title', value: 'New: Title' }, { key: 'tags', value: ['one/two', 'three'] }])

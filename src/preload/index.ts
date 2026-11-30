@@ -1,9 +1,9 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type { CatalogState, PluginResult } from '../shared/plugins'
-import type { ServiceSettings, ServiceSettingsInput, DiagramProvider, ModelConnectionInput, ModelRequest, ModelChunk } from '../shared/services'
+import type { ServiceSettings, ServiceSettingsInput, DiagramProvider, ModelConnectionInput, BoundModelRequest, ModelChunk } from '../shared/services'
 import type { UpdateState } from '../shared/updates'
 import type { HistoryList, HistoryVersion, SearchOptions, SearchReport, BatchPreview, BatchResult } from '../shared/knowledge'
-import { CH, type TreeNode, type TextHit, type OpResult, type ConfirmOptions, type FsEvent, type TagCount, type Backlink, type ImageResolution, type RelationResult } from '../shared/ipc'
+import { CH, type TreeNode, type TextHit, type OpResult, type ConfirmOptions, type SaveFailureChoice, type FsEvent, type TagCount, type Backlink, type ImageResolution, type RelationResult } from '../shared/ipc'
 
 const api = {
   serviceSettings: (): Promise<ServiceSettings> => ipcRenderer.invoke(CH.serviceGet),
@@ -11,7 +11,11 @@ const api = {
   renderPlantuml: (source: string): Promise<string> => ipcRenderer.invoke(CH.diagramRender, source),
   testDiagramService: (input: { url: string; provider: DiagramProvider }): Promise<void> => ipcRenderer.invoke(CH.diagramTest, input),
   testModelService: (input: ModelConnectionInput): Promise<void> => ipcRenderer.invoke(CH.modelTest, input),
-  runModel: (request: ModelRequest): Promise<string> => ipcRenderer.invoke(CH.modelRun, request),
+  runModel: (request: BoundModelRequest): Promise<string> => ipcRenderer.invoke(CH.modelRun, request),
+  onModelDestinationChanged: (cb: () => void) => {
+    const handler = () => cb()
+    ipcRenderer.on(CH.modelDestinationChanged, handler); return () => ipcRenderer.removeListener(CH.modelDestinationChanged, handler)
+  },
   cancelModel: (id: string): Promise<void> => ipcRenderer.invoke(CH.modelCancel, id),
   onModelChunk: (cb: (chunk: ModelChunk) => void) => {
     const handler = (_e: Electron.IpcRendererEvent, chunk: ModelChunk) => cb(chunk)
@@ -32,8 +36,8 @@ const api = {
   },
   selectFolder: (): Promise<string | null> => ipcRenderer.invoke(CH.dialogOpenFolder),
   selectFile: (): Promise<string | null> => ipcRenderer.invoke(CH.dialogOpenFile),
-  saveNewFile: (dir: string, defaultName: string): Promise<string | null> =>
-    ipcRenderer.invoke(CH.dialogSaveNewFile, dir, defaultName),
+  saveNewFile: (dir: string, defaultName: string, mode?: 'copy'): Promise<string | null> =>
+    ipcRenderer.invoke(CH.dialogSaveNewFile, dir, defaultName, mode),
   openLibrary: (root: string): Promise<TreeNode[] | null> =>
     ipcRenderer.invoke(CH.libOpen, root),
   readTree: (): Promise<TreeNode[]> => ipcRenderer.invoke(CH.libTree),
@@ -69,7 +73,7 @@ const api = {
   historyLimit: (limit: number): Promise<void> => ipcRenderer.invoke(CH.historyLimit, limit),
   resolveImage: (source: string, documentPath: string): Promise<ImageResolution> =>
     ipcRenderer.invoke(CH.imageResolve, source, documentPath),
-  writeFile: (p: string, content: string): Promise<void> => ipcRenderer.invoke(CH.fsWrite, p, content),
+  writeFile: (p: string, content: string, expected?: string | null): Promise<void | { disk: string | null }> => ipcRenderer.invoke(CH.fsWrite, p, content, expected),
   writeBinary: (p: string, base64: string): Promise<void> => ipcRenderer.invoke(CH.fsWriteBinary, p, base64),
   rename: (oldPath: string, newPath: string): Promise<OpResult> =>
     ipcRenderer.invoke(CH.fsRename, oldPath, newPath),
@@ -81,6 +85,7 @@ const api = {
     ipcRenderer.invoke(CH.fsCopyImage, src, destDir),
   confirm: (opts: ConfirmOptions): Promise<boolean> =>
     ipcRenderer.invoke(CH.dialogConfirm, opts),
+  resolveSaveFailure: (detail: string): Promise<SaveFailureChoice> => ipcRenderer.invoke(CH.dialogSaveFailure, detail),
   saveExportPath: (defaultName: string, ext: string): Promise<string | null> =>
     ipcRenderer.invoke(CH.exportSavePath, defaultName, ext),
   exportPdf: (html: string, target: string): Promise<OpResult> =>
@@ -95,6 +100,15 @@ const api = {
     const h = (_e: Electron.IpcRendererEvent, action: string) => cb(action)
     ipcRenderer.on(CH.menu, h)
     return () => ipcRenderer.removeListener(CH.menu, h)
+  },
+  onPrepareUnload: (prepare: () => Promise<boolean>) => {
+    ipcRenderer.on(CH.prepareUnload, () => {
+      Promise.resolve().then(prepare).then(
+        allow => ipcRenderer.send(CH.unloadPrepared, allow === true),
+        () => ipcRenderer.send(CH.unloadPrepared, false),
+      )
+    })
+    ipcRenderer.send(CH.unloadGuardReady)
   },
   onFsEvent: (cb: (ev: FsEvent) => void) => {
     const h = (_e: Electron.IpcRendererEvent, ev: FsEvent) => cb(ev)
