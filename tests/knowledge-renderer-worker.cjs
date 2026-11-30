@@ -95,6 +95,32 @@ app.whenReady().then(async () => {
   await click('重命名');await ready();assert.match(await run(`document.querySelector('dialog').textContent`),/Renamed layout/)
   await click('删除');await ready();assert.doesNotMatch(await run(`document.querySelector('.tool-body').textContent`),/Renamed layout/)
   await click('关闭'); check('two libraries restore separate tabs and expanded folders; saved layout restores pane settings')
+  const longRoot = path.join(root, 'deep-library/'.repeat(30), 'library')
+  await run(`(() => {
+    const store = JSON.parse(localStorage.getItem('inkleaf.workspaces.v1'))
+    store.recent.push(${JSON.stringify(root + '/./')}, ${JSON.stringify(longRoot)}, ${JSON.stringify(longRoot + '//')})
+    localStorage.setItem('inkleaf.workspaces.v1', JSON.stringify(store))
+    document.querySelector('#library-switch').click()
+  })()`)
+  await ready()
+  const cards = await run(`[...document.querySelectorAll('.recent-library-open')].map(button => ({
+    name: button.querySelector('strong').textContent, path: button.querySelector('.recent-library-path').textContent,
+    metadata: button.querySelector('.recent-library-info').textContent, height: button.offsetHeight,
+    ellipsis: getComputedStyle(button.querySelector('.recent-library-path')).textOverflow
+  }))`)
+  assert.deepEqual(cards.map(card => card.path), [root, secondRoot, longRoot])
+  assert.deepEqual(cards.map(card => card.name), ['library', 'second-library', 'library'])
+  assert.match(cards[0].metadata, /2 篇.*上次打开/)
+  assert.doesNotMatch(cards[2].metadata, /上次打开/)
+  assert.ok(cards.every(card => card.height === cards[0].height && card.ellipsis === 'ellipsis'))
+  assert.equal(await run(`document.querySelector('.recent-libraries .tool-body').scrollWidth <= document.querySelector('.recent-libraries .tool-body').clientWidth`), true)
+  await run(`document.querySelectorAll('.recent-library-remove')[2].click()`); await ready()
+  assert.deepEqual(await run(`JSON.parse(localStorage.getItem('inkleaf.workspaces.v1')).recent`), [root, secondRoot])
+  assert.equal(await run('__knowledge.runtime.libraryRoot'), root)
+  await run(`document.querySelectorAll('.recent-library-open')[1].click()`); await until(`!document.querySelector('dialog')`)
+  assert.equal(await run('__knowledge.runtime.libraryRoot'), secondRoot)
+  await run(`__knowledge.openLibrary(${JSON.stringify(root)})`)
+  check('recent library cards deduplicate legacy paths, fit long names, and separate removal from switching')
   const knowledgeText='---\ntags: [project/ink, project/research]\n---\n# Knowledge\n#project/ink\n`#project/ink`\n[[nested/Missing]]\n'
   await run(`__knowledge.documentTools.edit(${JSON.stringify(other)},__knowledge.editor.getContent(),${JSON.stringify(knowledgeText)})`)
   await until(`window.mdr.indexTags().then(tags=>tags.some(t=>t.tag==='project'))`)
