@@ -245,9 +245,19 @@ async function createWindow() {
         const img = await win.webContents.capturePage()
         fs.writeFileSync(path.join(dir, `round${round}.png`), img.toPNG())
         win.webContents.send('menu', 'close-library')
-        await new Promise((r) => setTimeout(r, 500))
-        const welcomeOk = await win.webContents.executeJavaScript(`getComputedStyle(document.getElementById('empty-state')).display === 'flex'`)
-        if (!welcomeOk) throw new Error('Welcome screen did not appear after closing the library')
+        const welcome = await win.webContents.executeJavaScript(`(async () => {
+          const panel = document.getElementById('empty-state');
+          const deadline = performance.now() + 10000;
+          while (getComputedStyle(panel).display !== 'flex' && performance.now() < deadline) {
+            await new Promise(resolve => setTimeout(resolve, 50));
+          }
+          return {
+            display: getComputedStyle(panel).display,
+            file: document.getElementById('file-title')?.textContent,
+            dialog: document.querySelector('dialog[open] h2')?.textContent
+          };
+        })()`)
+        if (welcome.display !== 'flex') throw new Error(`Welcome screen did not appear after closing the library: ${JSON.stringify(welcome)}`)
         fs.writeFileSync(path.join(dir, `round${round}-welcome.png`), (await win.webContents.capturePage()).toPNG())
         win.setSize(780, 540)
         await new Promise((r) => setTimeout(r, 500))
