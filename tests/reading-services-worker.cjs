@@ -221,6 +221,25 @@ app.whenReady().then(async () => {
   await run(`window.ink.disable('bundled.ai-chat')`)
   assert.equal(await run(`!!document.querySelector('.ai-chat-panel')`),false)
   await invoke('model-settings'); await until(`!!document.querySelector('dialog[open] input[aria-label="模型 API 根地址"]')`)
+  assert.equal(await run("document.querySelectorAll('.model-settings fieldset').length"), 3)
+  const modelBeforeProbe = await run('window.mdr.serviceSettings()')
+  await run(`(() => {
+    const field = document.querySelector('input[aria-label="模型名称"]')
+    field.value = 'draft-probe'; field.dispatchEvent(new Event('input'))
+  })()`)
+  mode = 'error'
+  await click('测试连接')
+  await until(`document.querySelector('.model-connection-badge')?.dataset.state === 'failed'`)
+  const errorText = await run("document.querySelector('.model-settings .tool-status').textContent")
+  assert.match(errorText, /HTTP 401/)
+  assert.doesNotMatch(errorText, /invoking remote method|secret provider failure/)
+  mode = 'normal'
+  await click('测试连接')
+  await until(`document.querySelector('.model-connection-badge')?.textContent === '已连接 · draft-probe'`)
+  assert.equal(received.at(-1).body.model, 'draft-probe')
+  assert.deepEqual(received.at(-1).body.messages, [{ role: 'user', content: 'Reply with OK.' }])
+  assert.deepEqual(await run('window.mdr.serviceSettings()'), modelBeforeProbe)
+  check('model connection tests the unsaved model, displays success and failure, and sends a fixed probe')
   check('disabling chat disposes its UI but app-level model settings stay available')
   await close(); await run(`window.ink.disable('bundled.translation')`)
   const disabledCount=received.length

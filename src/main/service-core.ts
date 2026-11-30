@@ -46,9 +46,27 @@ export function modelPayload(settings: Pick<ServiceSettingsInput, 'provider' | '
     ? { model: settings.model, messages, stream: true, options: { num_predict: 2048 } }
     : { model: settings.model, messages, stream: true, max_tokens: 2048 }
 }
-export function plantumlPath(source: string): string {
+function standardLibrarySource(source: string): string {
   if (typeof source !== 'string' || !source.trim() || source.length > 30000) throw new Error('图表源码须为 1–30000 个字符')
-  if (/^\s*!\s*(?:include|import|includeurl|includesub|include_once|include_many)\b/im.test(source) || /%(?:load|call_user_func|invoke_procedure|filename|dirpath|getenv)/i.test(source)) throw new Error('为避免外部资源访问，此版本不支持 PlantUML include/import 或环境读取指令')
+  if (/%(?:load|call_user_func|invoke_procedure|filename|dirpath|getenv)/i.test(source)) throw new Error('图表中包含受限的资源或环境读取指令')
+  // Only send literal references into the renderer's packaged standard library.
+  // Translate the official C4 examples without asking the service to fetch a URL.
+  return source.replace(/^[^\S\r\n]*![ \t]*(include\w*|import)\b([^\r\n]*)/gim, (_line, command: string, argument: string) => {
+    const reference = argument.trim()
+    if (command.toLowerCase() === 'include') {
+      if (/^<[\w-]+(?:\/[\w-]+)+(?:\.puml)?>$/.test(reference)) return '!include ' + reference
+      const c4 = /^https:\/\/raw\.githubusercontent\.com\/plantuml-stdlib\/C4-PlantUML\/master\/(C4(?:_Context|_Container|_Component|_Deployment|_Dynamic|_Sequence)?)\.puml$/.exec(reference)
+      if (c4) return '!include <C4/' + c4[1] + '>'
+    }
+    throw new Error('请使用标准库引用，例如 !include <C4/C4_Container>。文件路径、自定义网址和 import 指令受限。')
+  })
+}
+export function plantumlPath(source: string): string {
+  return diagramPath(source, 'plantuml')
+}
+export function diagramPath(input: string, provider: 'plantuml' | 'kroki' = 'plantuml'): string {
+  const source = standardLibrarySource(input)
+  if (provider === 'kroki') return '/plantuml/svg/' + deflateSync(Buffer.from(source), { level: 9 }).toString('base64url')
   const bytes = deflateRawSync(Buffer.from(source)), alphabet = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_'
   let result = ''
   for (let i = 0; i < bytes.length; i += 3) {
@@ -56,11 +74,6 @@ export function plantumlPath(source: string): string {
     result += alphabet[a >> 2] + alphabet[((a & 3) << 4) | (b >> 4)] + alphabet[((b & 15) << 2) | (c >> 6)] + alphabet[c & 63]
   }
   return '/svg/' + result
-}
-/** Kroki uses zlib + URL-safe base64, unlike PlantUML's raw deflate alphabet. */
-export function diagramPath(source: string, provider: 'plantuml' | 'kroki' = 'plantuml'): string {
-  const standard = plantumlPath(source) // validate the same source and resource policy for both services
-  return provider === 'kroki' ? '/plantuml/svg/' + deflateSync(Buffer.from(source), { level: 9 }).toString('base64url') : standard
 }
 export async function readBounded(response: Response, limit: number, onChunk?: (text: string) => void, signal?: AbortSignal) {
   const reader = response.body?.getReader(); if (!reader) throw new Error('服务没有返回内容')

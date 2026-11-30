@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import { test, type TestContext } from 'node:test'
+import { lstatSync, openSync, closeSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { chmod, copyFile, link, mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { execFileSync } from 'node:child_process'
 import os from 'node:os'
@@ -7,6 +9,8 @@ import path from 'node:path'
 import { selectRelease, selectManualRelease, validateDownloadHost, MAX_ARCHIVE_BYTES } from '../src/main/updatePolicy'
 import { validateArchive } from '../src/main/updateArchive'
 import { appImageTarget, validateAppImageFile, validateAppImageHeader } from '../src/main/linuxAppImage'
+import { finishUpdateStartup } from '../src/main/updateCleanup'
+import { interruptedAppImage, recoverAppImage } from '../src/main/interruptedUpdate'
 
 const digest = 'a1'.repeat(32)
 const version = '0.3.0'
@@ -164,6 +168,157 @@ test('AppImage paths reject symlinks, hardlinks, non-executable files and foreig
   await assert.rejects(appImageTarget(undefined, 'x64'))
   await assert.rejects(appImageTarget('Inkleaf.AppImage', 'x64'))
 })
+
+async function cleanupFixture(t: TestContext, appImage: boolean) {
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'inkleaf-update-cleanup-')))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const profile = path.join(root, 'profile'), cache = path.join(profile, 'updates')
+  const target = path.join(root, appImage ? 'Inkleaf.AppImage' : 'Inkleaf.app')
+  const job = path.join(root, '.inkleaf-update-aBc123'), download = path.join(cache, 'download-aBc123')
+  const backup = path.join(job, appImage ? 'previous.AppImage' : 'Inkleaf.app')
+  const ack = path.join(job, 'boot-ack'), result = path.join(job, 'result.json')
+  const downloaded = path.join(download, appImage ? 'update.AppImage' : 'update.zip')
+  const nonce = 'a1'.repeat(24)
+  const ticket = { target, job, ack, result, nonce, version, downloaded }
+  await mkdir(download, { recursive: true, mode: 0o700 })
+  await mkdir(job, { mode: 0o700 })
+  await writeFile(path.join(profile, 'notes.md'), 'user data')
+  if (appImage) await writeFile(backup, 'old installation')
+  else {
+    await mkdir(backup)
+    await symlink(path.join(profile, 'notes.md'), path.join(backup, 'external-link'))
+  }
+  await writeFile(target, 'new installation')
+  await writeFile(downloaded, 'verified update')
+  await writeFile(path.join(job, 'install-helper'), 'temporary helper')
+  const writeTicket = (overrides: Record<string, unknown> = {}) => writeFile(path.join(cache, 'transaction.json'), JSON.stringify({ ...ticket, ...overrides }))
+  const writeReceipt = (state: string) => writeFile(result, JSON.stringify({ state, version, backupPath: backup }))
+  await writeTicket()
+  const finish = (launchNonce?: string) => finishUpdateStartup(cache, target, version, appImage, launchNonce)
+  return { profile, cache, target, job, backup, ack, nonce, download, downloaded, writeReceipt, writeTicket, finish }
+}
+
+for (const appImage of [false, true]) {
+  test(`${appImage ? 'AppImage' : 'Mac'} startup removes only the confirmed update's program backup and download`, async t => {
+    const fixture = await cleanupFixture(t, appImage)
+    const { profile, target, job, backup, ack, nonce, download, finish, writeReceipt } = fixture
+    await writeReceipt('restarting')
+    const finishing = finish(nonce)
+    // The helper observes the real ACK before recording success.
+    for (let attempt = 0; attempt < 100 && !lstatSync(ack, { throwIfNoEntry: false }); attempt++) {
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
+    assert.equal(await readFile(ack, 'utf8'), nonce)
+    assert.ok(await stat(backup))
+    await writeReceipt('installed')
+    await finishing
+    assert.equal(lstatSync(backup, { throwIfNoEntry: false }), undefined)
+    assert.equal(lstatSync(download, { throwIfNoEntry: false }), undefined)
+    assert.equal(lstatSync(path.join(job, 'install-helper'), { throwIfNoEntry: false }), undefined)
+    assert.equal(await readFile(target, 'utf8'), 'new installation')
+    assert.equal(await readFile(path.join(profile, 'notes.md'), 'utf8'), 'user data')
+    // A later launch can repeat cleanup harmlessly.
+    await finish()
+  })
+}
+
+test('cleanup preserves rollback files until both a matching ACK and successful receipt exist', async t => {
+  const { backup, ack, nonce, downloaded, finish, writeReceipt } = await cleanupFixture(t, true)
+  await writeReceipt('installed')
+  await finish('b2'.repeat(24))
+  assert.equal(lstatSync(ack, { throwIfNoEntry: false }), undefined)
+  await writeFile(ack, nonce)
+  for (const state of ['waiting', 'restarting', 'rolled-back', 'needs-recovery', 'error']) {
+    await writeReceipt(state)
+    await finish()
+    assert.ok(await stat(backup))
+    assert.ok(await stat(downloaded))
+  }
+})
+
+test('startup can clean an older receipt and ignores downloads outside the private cache', async t => {
+  const { profile, backup, ack, nonce, downloaded, finish, writeReceipt, writeTicket } = await cleanupFixture(t, false)
+  await writeReceipt('installed')
+  await writeTicket({ downloaded: undefined })
+  await finish(nonce)
+  assert.equal(lstatSync(backup, { throwIfNoEntry: false }), undefined)
+  assert.ok(await stat(downloaded))
+
+  const other = path.join(profile, 'download-aBc123')
+  await mkdir(other, { mode: 0o700 })
+  const unrelated = path.join(other, 'update.zip')
+  await writeFile(unrelated, 'user data')
+  await writeTicket({ downloaded: unrelated })
+  await finish()
+  assert.equal(await readFile(unrelated, 'utf8'), 'user data')
+  assert.equal(await readFile(ack, 'utf8'), nonce)
+})
+
+test('cleanup does not follow a symlink in the backup or download path', async t => {
+  const { profile, backup, ack, nonce, download, downloaded, finish, writeReceipt } = await cleanupFixture(t, false)
+  const userDirectory = path.join(profile, 'user-data')
+  await mkdir(userDirectory, { mode: 0o700 })
+  await writeFile(path.join(userDirectory, 'update.zip'), 'user data')
+  await rm(backup, { recursive: true })
+  await symlink(userDirectory, backup)
+  await rm(downloaded)
+  await rm(download, { recursive: true })
+  await symlink(userDirectory, download)
+  await writeFile(ack, nonce)
+  await writeReceipt('installed')
+  await finish()
+  assert.equal(await readFile(path.join(userDirectory, 'update.zip'), 'utf8'), 'user data')
+})
+
+test('old AppImage detects its own interrupted ticket, including the pre-helper crash window', async t => {
+  const { cache, target, job, writeReceipt, writeTicket } = await cleanupFixture(t, true)
+  // A missing receipt is possible immediately after creating the install ticket.
+  assert.equal((await interruptedAppImage(cache, target, '0.2.0'))?.job, job)
+  await writeReceipt('waiting')
+  assert.ok(await interruptedAppImage(cache, target, '0.2.0'))
+  assert.equal(await interruptedAppImage(cache, target, version), undefined)
+  await writeReceipt('installed')
+  assert.equal(await interruptedAppImage(cache, target, '0.2.0'), undefined)
+  await writeReceipt('waiting')
+  await writeTicket({ result: path.join(cache, 'unrelated.json') })
+  assert.equal(await interruptedAppImage(cache, target, '0.2.0'), undefined)
+})
+
+test('AppImage retry locks out a live helper, verifies a legacy staged image and retires a corrupt stage',
+  { skip: process.platform !== 'linux' }, async t => {
+    const { cache, target, job, backup, writeTicket, writeReceipt } = await cleanupFixture(t, true)
+    const staged = path.join(job, 'Inkleaf.AppImage')
+    const image = appImageHeader(process.arch)
+    const official = { version, size: image.length, sha256: createHash('sha256').update(image).digest('hex'), notes: '', releaseUrl: '', url: '' }
+    await rm(backup)
+    await link(target, backup) // Crash after creating the rollback link, before rename.
+    assert.equal((await stat(target)).nlink, 2)
+    await writeFile(staged, image)
+    await writeTicket({ downloaded: undefined })
+    await writeReceipt('waiting')
+    const pending = await interruptedAppImage(cache, target, '0.2.0')
+    assert.ok(pending)
+    const lock = openSync(path.join(path.dirname(target), '.inkleaf-update.lock'), 'w', 0o600)
+    try {
+      execFileSync('/usr/bin/flock', ['-n', '3'], { stdio: ['ignore', 'ignore', 'ignore', lock] })
+      await assert.rejects(recoverAppImage(cache, pending, '0.2.0', official, process.arch), /正在运行/)
+      assert.deepEqual(await readFile(staged), image)
+    } finally { closeSync(lock) }
+    const reused = await recoverAppImage(cache, pending, '0.2.0', official, process.arch)
+    assert.ok(reused)
+    assert.deepEqual(await readFile(reused), image)
+    assert.equal((await stat(target)).nlink, 1)
+    assert.equal(lstatSync(staged, { throwIfNoEntry: false }), undefined)
+    const recovered = await interruptedAppImage(cache, target, '0.2.0')
+    assert.equal(recovered?.downloaded, reused)
+    assert.ok(recovered)
+    await writeFile(reused, 'invalid')
+    assert.equal(await recoverAppImage(cache, recovered, '0.2.0', official, process.arch), null)
+    assert.equal(lstatSync(reused, { throwIfNoEntry: false }), undefined)
+    assert.equal(lstatSync(job, { throwIfNoEntry: false }), undefined)
+    assert.equal(lstatSync(path.join(cache, 'transaction.json'), { throwIfNoEntry: false }), undefined)
+    assert.equal(await readFile(target, 'utf8'), 'new installation')
+  })
 
 test('Linux native helper replaces atomically, keeps backup, verifies both payloads and observes boot ACK', { skip: process.platform !== 'linux' }, async t => {
   const directory = await realpath(await mkdtemp(path.join(os.tmpdir(), 'inkleaf-linux-helper-')))

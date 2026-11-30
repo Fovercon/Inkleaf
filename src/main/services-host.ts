@@ -2,7 +2,7 @@ import { app, ipcMain, safeStorage, type IpcMainInvokeEvent, type WebContentsDid
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { CH } from '../shared/ipc'
-import type { ModelRequest, ServiceSettings, ServiceSettingsInput, DiagramProvider } from '../shared/services'
+import type { ModelConnectionInput, ModelRequest, ServiceSettings, ServiceSettingsInput, DiagramProvider } from '../shared/services'
 import { modelPayload, modelStream, diagramPath, readBounded, serviceUrl, validateSettings } from './service-core'
 
 interface Stored { plantumlUrl: string; diagramProvider?: 'plantuml' | 'kroki'; provider: 'compatible' | 'ollama'; endpoint: string; model: string; encryptedKey?: string }
@@ -42,12 +42,16 @@ async function save(input: ServiceSettingsInput) {
   // Diagram settings never touch credentials, even if another window changed them.
   if (input?.scope === 'diagram') input = { ...settings, plantumlUrl: input.plantumlUrl, diagramProvider: input.diagramProvider }
   else if (input?.scope === 'model') input = { ...input, plantumlUrl: settings.plantumlUrl, diagramProvider: settings.diagramProvider }
+  else if (input?.scope === 'credential') {
+    if (input.provider !== settings.provider || input.endpoint !== settings.endpoint) throw new Error('已保存的连接已变更，请重新打开设置')
+    input = { ...settings, clearKey: true }
+  }
   const valid = validateSettings(input)
   let nextKey = key, encryptedKey = settings.encryptedKey, nextStorage = storage
   // A key belongs to a provider endpoint; never silently send it to a new server.
   if (valid.endpoint !== settings.endpoint || valid.provider !== settings.provider || valid.clearKey) { nextKey = ''; encryptedKey = undefined; nextStorage = 'none' }
-  if (valid.key) {
-    nextKey = valid.key
+  if (valid.key || (nextKey && input.scope === 'model' && typeof input.rememberKey === 'boolean')) {
+    nextKey = valid.key || nextKey
     if (valid.rememberKey && secure()) { encryptedKey = safeStorage.encryptString(JSON.stringify({ key: nextKey, endpoint: valid.endpoint, provider: valid.provider })).toString('base64'); nextStorage = 'encrypted' }
     else { encryptedKey = undefined; nextStorage = 'session' }
   }
@@ -93,6 +97,42 @@ async function renderRemoteDiagram(event: IpcMainInvokeEvent, source: string, en
     } catch (error) { throw networkError(error, abort.signal) }
     finally { clearTimeout(timer); detach(); const n = (diagramJobs.get(owner) ?? 1) - 1; if (n) diagramJobs.set(owner, n); else diagramJobs.delete(owner) }
 }
+
+async function requestCompletion(event: IpcMainInvokeEvent, { provider, endpoint, key: secret }: ModelConnectionInput,
+  payload: ReturnType<typeof modelPayload>, requestId?: string) {
+  // A renderer can reload before an aborted stream's finally block drains.
+  // It may replace a cancelled job; the old job cannot emit or clear this one.
+  if (jobs.get(event.sender.id)?.abort.signal.aborted === false) throw new Error('请求正在进行，请先取消或等待完成')
+  const abort = new AbortController(), owner = event.sender.id, job = { id: requestId ?? 'connection-test', abort }
+  jobs.set(owner, job)
+  const detach = abortOnNavigation(event, abort)
+  const timer = setTimeout(() => abort.abort(), requestId ? 90000 : 20000)
+  let result = ''
+  const emit = (text: string) => {
+    if (abort.signal.aborted) throw new Error('请求已取消')
+    result += text; if (result.length > 200000) throw new Error('模型输出过长，请缩小选文后重试')
+    if (requestId && !event.sender.isDestroyed()) event.sender.send(CH.modelChunk, { id: requestId, text })
+  }
+  try {
+    const url = endpoint + (provider === 'ollama' ? '/api/chat' : '/chat/completions')
+    const response = await fetch(url, { method: 'POST', redirect: 'error', signal: abort.signal,
+      headers: { 'Content-Type': 'application/json', ...(secret ? { Authorization: `Bearer ${secret}` } : {}) }, body: JSON.stringify(payload) })
+    if (!response.ok) throw new Error(`模型服务返回 HTTP ${response.status}，请检查凭据、额度和模型名称`)
+    if ((response.headers.get('content-type') || '').includes('application/json') && !(response.headers.get('content-type') || '').includes('ndjson')) {
+      const obj = JSON.parse(await readBounded(response, 2 * 1024 * 1024, undefined, abort.signal))
+      if (obj.error) throw new Error('模型服务报告错误，请检查连接配置')
+      const content = provider === 'ollama' ? obj.message?.content : obj.choices?.[0]?.message?.content
+      if (typeof content !== 'string') throw new Error('模型服务返回格式不兼容')
+      emit(content)
+    } else {
+      const stream = modelStream(provider, emit); await readBounded(response, 2 * 1024 * 1024, stream.push, abort.signal); stream.finish()
+    }
+    if (!result.trim()) throw new Error('模型没有返回文本内容')
+    return result
+  } catch (error) { throw networkError(error, abort.signal) }
+  finally { clearTimeout(timer); detach(); if (jobs.get(owner) === job) jobs.delete(owner) }
+}
+
 export function registerServiceIpc() {
   ipcMain.handle(CH.serviceGet, async event => { trust(event); await load(); return view() })
   ipcMain.handle(CH.serviceSave, async (event, input: ServiceSettingsInput) => {
@@ -115,37 +155,18 @@ export function registerServiceIpc() {
     trust(event); await load()
     const payload = modelPayload(settings, input)
     if (!settings.endpoint || !settings.model) throw new Error('请先配置模型服务地址和模型名称')
-    // A renderer can reload before an aborted stream's finally block drains.
-    // It may replace a cancelled job; the old job cannot emit or clear this one.
-    if (jobs.get(event.sender.id)?.abort.signal.aborted === false) throw new Error('请求正在进行，请先取消或等待完成')
-    const abort = new AbortController(), owner = event.sender.id, job = { id: input.id, abort }
-    jobs.set(owner, job)
-    const detach = abortOnNavigation(event, abort)
-    const timer = setTimeout(() => abort.abort(), 90000)
-    const provider = settings.provider, endpoint = settings.endpoint, secret = key
-    let result = ''
-    const emit = (text: string) => {
-      if (abort.signal.aborted) throw new Error('请求已取消')
-      result += text; if (result.length > 200000) throw new Error('模型输出过长，请缩小选文后重试')
-      if (!event.sender.isDestroyed()) event.sender.send(CH.modelChunk, { id: input.id, text })
-    }
-    try {
-      const url = endpoint + (provider === 'ollama' ? '/api/chat' : '/chat/completions')
-      const response = await fetch(url, { method: 'POST', redirect: 'error', signal: abort.signal,
-        headers: { 'Content-Type': 'application/json', ...(secret ? { Authorization: `Bearer ${secret}` } : {}) }, body: JSON.stringify(payload) })
-      if (!response.ok) throw new Error(`模型服务返回 HTTP ${response.status}，请检查凭据、额度和模型名称`)
-      if ((response.headers.get('content-type') || '').includes('application/json') && !(response.headers.get('content-type') || '').includes('ndjson')) {
-        const obj = JSON.parse(await readBounded(response, 2 * 1024 * 1024, undefined, abort.signal))
-        if (obj.error) throw new Error('模型服务报告错误，请检查连接配置')
-        const content = provider === 'ollama' ? obj.message?.content : obj.choices?.[0]?.message?.content
-        if (typeof content !== 'string') throw new Error('模型服务返回格式不兼容')
-        emit(content)
-      } else {
-        const stream = modelStream(provider, emit); await readBounded(response, 2 * 1024 * 1024, stream.push, abort.signal); stream.finish()
-      }
-      if (!result.trim()) throw new Error('模型没有返回文本内容')
-      return result
-    } catch (error) { throw networkError(error, abort.signal) }
-    finally { clearTimeout(timer); detach(); if (jobs.get(owner) === job) jobs.delete(owner) }
+    return requestCompletion(event, { ...settings, key }, payload, input.id)
+  })
+  ipcMain.handle(CH.modelTest, async (event, draft: ModelConnectionInput) => {
+    trust(event); await load()
+    const input = validateSettings({ ...draft, plantumlUrl: '' })
+    if (!input.endpoint || !input.model) throw new Error('请先填写服务地址和模型名称')
+    const sameService = input.provider === settings.provider && input.endpoint === settings.endpoint
+    const secret = input.key || (sameService ? key : '')
+    const messages = [{ role: 'user', content: 'Reply with OK.' }]
+    const payload = input.provider === 'ollama'
+      ? { model: input.model, messages, stream: true, options: { num_predict: 32 } }
+      : { model: input.model, messages, stream: true, max_tokens: 32 }
+    await requestCompletion(event, { ...input, key: secret }, payload)
   })
 }

@@ -62,7 +62,7 @@ export interface ImageResolution {
 
 export const CH = {
   serviceGet: 'services:get', serviceSave: 'services:save', diagramRender: 'services:diagram', diagramTest: 'services:test-diagram',
-  modelRun: 'services:model', modelCancel: 'services:cancel', modelChunk: 'services:chunk',
+  modelTest: 'services:test-model', modelRun: 'services:model', modelCancel: 'services:cancel', modelChunk: 'services:chunk',
   // invoke（renderer -> main）
   dialogOpenFolder: 'dialog:openFolder',
   dialogOpenFile: 'dialog:openFile',
