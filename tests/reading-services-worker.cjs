@@ -66,7 +66,7 @@ app.whenReady().then(async () => {
   const galleryRequests = requests
   await run(`document.querySelector('.pc-card[data-id="bundled.graphviz"] [data-action="details"]').click();document.querySelector('#pc-tab-examples').click()`)
   await until(`document.querySelector('.pc-example-preview svg')?.textContent.includes('Start')`)
-  assert.equal(await run(`!!document.querySelector('.pc-card[data-id="bundled.graphviz"] [data-cmd]')`), false)
+  assert.equal(await run(`!!document.querySelector('#pc-detail [data-cmd]')`), false)
   await run(`document.querySelector('.pc-card[data-id="bundled.plantuml"] [data-action="details"]').click();document.querySelector('#pc-tab-examples').click()`)
   assert.match(await run(`document.querySelector('.pc-example-preview').textContent`), /已配置的 PlantUML/)
   assert.equal(requests, galleryRequests)

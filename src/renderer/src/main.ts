@@ -1174,27 +1174,63 @@ function registerBuiltinCommands() {
 
 function setupAppSettings() {
   const trigger = $('#btn-settings'), popover = $('#app-settings')
-  const theme = document.querySelector<HTMLSelectElement>('#theme-choice')!
+  const choices = popover.querySelectorAll<HTMLInputElement>('input[name="theme"]')
   const align = () => {
     const anchor = trigger.getBoundingClientRect()
-    popover.style.top = `${anchor.bottom + 6}px`
-    popover.style.right = `${Math.max(10, window.innerWidth - anchor.right)}px`
+    popover.style.setProperty('--settings-top', `${anchor.bottom + 6}px`)
+    popover.style.setProperty('--settings-right', `${window.innerWidth - anchor.right}px`)
   }
-  popover.addEventListener('beforetoggle', align)
+  popover.addEventListener('beforetoggle', event => {
+    if (event.newState !== 'open') return
+    align()
+    for (const choice of choices) choice.autofocus = choice.checked
+  })
   window.addEventListener('resize', () => { if (popover.matches(':popover-open')) align() })
-  theme.value = getState().theme
-  theme.onchange = () => setTheme(theme.value as ThemePref)
-  onThemeChange(() => { theme.value = getState().theme })
-  const open = (section: 'model' | 'diagram') => {
+  const syncTheme = () => {
+    for (const choice of choices) choice.checked = choice.value === getState().theme
+  }
+  for (const choice of choices) choice.onchange = () => setTheme(choice.value as ThemePref)
+  syncTheme()
+  onThemeChange(syncTheme)
+  const open = (showDialog: () => void) => {
     popover.hidePopover()
     trigger.focus()
-    void openServiceSettings(section)
+    showDialog()
   }
-  $('#btn-model-settings').onclick = () => open('model')
-  $('#btn-diagram-settings').onclick = () => open('diagram')
+  $('#settings-reading').onclick = () => open(openReadingSettings)
+  $('#btn-model-settings').onclick = () => open(() => openServiceSettings('model'))
+  $('#btn-diagram-settings').onclick = () => open(() => openServiceSettings('diagram'))
+}
+
+function setupToolbarNavigation() {
+  const toolbar = $('#toolbar')
+  const buttons = [...toolbar.querySelectorAll('button')]
+  const setTabStop = (current: HTMLButtonElement) => {
+    for (const button of buttons) button.tabIndex = button === current ? 0 : -1
+  }
+  setTabStop(buttons[0])
+  toolbar.addEventListener('focusin', event => {
+    if (event.target instanceof HTMLButtonElement) setTabStop(event.target)
+  })
+  toolbar.addEventListener('keydown', event => {
+    if (!(event.target instanceof HTMLButtonElement) || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+    const enabled = buttons.filter(button => !button.disabled && button.getClientRects().length)
+    let index = enabled.indexOf(event.target)
+    if (index === -1) return
+    switch (event.key) {
+      case 'ArrowLeft': index = (index - 1 + enabled.length) % enabled.length; break
+      case 'ArrowRight': index = (index + 1) % enabled.length; break
+      case 'Home': index = 0; break
+      case 'End': index = enabled.length - 1; break
+      default: return
+    }
+    event.preventDefault()
+    enabled[index].focus()
+  })
 }
 
 function setupActions() {
+  setupToolbarNavigation()
   for (const id of ['library-switch', 'empty-switch-library', 'home-switch-library']) $('#'+id).addEventListener('click', () => openLibraries(openLibrary, openFolderAction))
   $('#btn-ai-reader').addEventListener('click', () => openSelectionAction('explain'))
   setupAppSettings()

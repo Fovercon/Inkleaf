@@ -822,22 +822,24 @@ async function createWindow() {
               const findCard = (id) => [...document.querySelectorAll('.pc-card')].find(c => c.dataset.id === id);
               const cards = [...document.querySelectorAll('.pc-card')];
               const callout = findCard('bundled.callout');
-              const hello = findCard('hello-inkleaf');
+              const detail = document.getElementById('pc-detail');
               const stateOf = (c) => c?.querySelector('.pc-state')?.textContent ?? '';
               let toggled = false, reenabled = false, calloutGone = false, calloutBack = false;
               if (callout) {
-                callout.querySelector('[data-action="toggle"]')?.click();
+                callout.querySelector('[data-action="details"]')?.click();
+                detail?.querySelector('[data-action="toggle"]')?.click();
                 await new Promise(r => setTimeout(r, 300));
                 toggled = stateOf(findCard('bundled.callout')).includes('已停用');
                 await new Promise(r => setTimeout(r, 900));
                 calloutGone = document.querySelectorAll('#preview blockquote.md-callout').length === 0;
-                findCard('bundled.callout')?.querySelector('[data-action="toggle"]')?.click();
+                detail?.querySelector('[data-action="toggle"]')?.click();
                 await new Promise(r => setTimeout(r, 500));
                 reenabled = stateOf(findCard('bundled.callout')).includes('运行中');
                 await new Promise(r => setTimeout(r, 900));
                 calloutBack = document.querySelectorAll('#preview blockquote.md-callout').length >= 1;
               }
-              const hasCommand = !!hello?.querySelector('.pc-cmd');
+              findCard('hello-inkleaf')?.querySelector('[data-action="details"]')?.click();
+              const hasCommand = detail?.dataset.id === 'hello-inkleaf' && !!detail.querySelector('.pc-cmd');
               overlay?.querySelector('.pc-close')?.click();
               await new Promise(r => setTimeout(r, 250));
               const closed = !overlay?.classList.contains('visible');
