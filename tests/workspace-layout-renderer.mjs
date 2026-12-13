@@ -23,7 +23,19 @@ app.on('window-all-closed',()=>{});app.on('will-quit',()=>{if(code)app.exit(code
 const run=s=>win.webContents.executeJavaScript(s).catch(e=>{throw Error(e.message+'; expression='+s)})
 const until=async(s)=>{for(let i=0;i<300;i++){if(await run(s))return;await new Promise(r=>setTimeout(r,20))}throw Error('Timed out: '+s)}
 const measure=()=>run('(()=>{const rect=id=>document.getElementById(id).getBoundingClientRect().width;return {right:rect("right-panes"),doc:rect("doc-wrap"),preview:rect("preview-pane"),height:__layout.previewScroll.scrollHeight,backlinks:document.querySelectorAll(".backlink-item").length}})()')
-const launch=async()=>{const ready=new Promise(r=>ipcMain.once('app:renderer-ready',r));win=new BrowserWindow({width:1360,height:880,show:false,webPreferences:{preload:path.join(temp,'preload.cjs'),contextIsolation:true,sandbox:true,backgroundThrottling:false}});win.webContents.on('console-message',(_e,_l,m)=>console.log('LAYOUT_RENDERER',m));await win.loadFile(path.join(temp,'index.html'));await ready}
+const launch=async()=>{
+ const ready=new Promise(r=>ipcMain.once('app:renderer-ready',r))
+ // A macOS runner can have a 1024px desktop. The split layout deliberately
+ // hides the right rail at that width, so request an actual wide viewport.
+ win=new BrowserWindow({width:1360,height:880,useContentSize:true,enableLargerThanScreen:true,show:false,
+   webPreferences:{preload:path.join(temp,'preload.cjs'),contextIsolation:true,sandbox:true,backgroundThrottling:false}})
+ win.webContents.on('console-message',(_e,_l,m)=>console.log('LAYOUT_RENDERER',m))
+ win.setContentSize(1360,880)
+ console.log('LAYOUT_WINDOW',win.getContentSize(),'display',require('electron').screen.getPrimaryDisplay().size)
+ await win.loadFile(path.join(temp,'index.html'))
+ await ready
+ assert.equal(await run('innerWidth'),1360,'The wide layout needs both sidebars visible')
+}
 // The renderer serializes session writes before sending them over IPC.
 // Flush both sides before simulating a restart, as a real window close does.
 const restart=async()=>{
@@ -59,6 +71,13 @@ app.whenReady().then(async()=>{
  const after=await measure();assert.ok(Math.abs(after.preview-before.preview)<=1,JSON.stringify({before,after}));assert.ok(after.right<=420&&after.preview>=200);assert.ok(after.height<=before.height*1.05)
  assert.equal(await run('document.querySelector(".bl-context").textContent.includes("<br>")'),false)
  checks.push('13 delayed long mentions do not resize the document while scrolling; context is plain text')
+ win.setContentSize(1024,768)
+ await until('innerWidth===1024 && document.getElementById("right-panes").offsetWidth===0')
+ assert.ok((await measure()).preview>=300)
+ win.setContentSize(1360,880)
+ await until('innerWidth===1360 && document.querySelectorAll(".backlink-item").length===13')
+ assert.equal((await measure()).right,after.right)
+ checks.push('the narrow split layout temporarily hides the rail and restores all 13 mentions on widening')
  const handle=await run('(()=>{const r=document.getElementById("resizer-outline").getBoundingClientRect();return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+60)}})()')
  await run('window.__drag=[];for(const type of ["pointerdown","pointermove","pointerup"])document.getElementById("resizer-outline").addEventListener(type,e=>__drag.push([type,e.clientX]))')
  win.webContents.debugger.attach('1.3')
@@ -215,6 +234,7 @@ app.whenReady().then(async()=>{
  await click('#right-rail-collapse')
  assert.deepEqual(await panes(),[true,false,true,false,false])
  await click('#right-rail-expand')
+ await until('document.querySelector("#backlink-list.no-relations")')
  assert.deepEqual(await panes(),[true,false,true,true,true])
  await run('__layout.getState().widths.sidebar=242;__layout.applyLayout()')
  await switchLayout('writing')

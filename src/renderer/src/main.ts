@@ -167,6 +167,10 @@ function applyLayout() {
   const split = !!runtime.currentFile && !collapsed('editor') && !collapsed('preview')
   const fit = fitWorkspace(width, split, leftWidth, rightWidth, preferredRail)
   const editorWidth = Number.isFinite(s.widths.editor) ? Math.min(1400, Math.max(240, s.widths.editor)) : 400
+  // Backlink refresh checks every ancestor for visibility. Reveal the rail
+  // before its children so reopening it actually loads the current document.
+  $('#right-panes').style.width = `${fit.right}px`
+  $('#right-panes').classList.toggle('pane-collapsed', !fit.right)
   for (const p of listPanels()) {
     const c = collapsed(p.id) || !fit[p.slot]
     const visibilityChanged = p.el.classList.contains('pane-collapsed') !== c
@@ -177,8 +181,6 @@ function applyLayout() {
     p.onLayout?.(c)
     $(`#btn-toggle-${p.id}`)?.setAttribute('aria-pressed', String(!c))
   }
-  $('#right-panes').style.width = `${fit.right}px`
-  $('#right-panes').classList.toggle('pane-collapsed', !fit.right)
   $('#resizer-outline').classList.toggle('pane-collapsed', !fit.right)
   $('#resizer-sidebar').classList.toggle('pane-collapsed', !fit.left)
   $('#right-rail-expand').hidden = !!fit.right || !runtime.currentFile || s.layoutMode === 'immersive'

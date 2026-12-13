@@ -1,0 +1,35 @@
+name: Validate macOS desktop
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'tests/**'
+      - 'package*.json'
+      - '.github/workflows/mac-ui.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    runs-on: macos-15
+    timeout-minutes: 20
+    env:
+      ELECTRON_MIRROR: https://github.com/electron/electron/releases/download/
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run test:workspace-layout-ui
+      - run: npm run test:knowledge-ui
+      - run: npm run test:reading-services-ui
+      - run: npm run test:plugin-center-ui
+      - run: npm run test:tooltips-ui
+      - run: npm run test:bug-tickets-ui
