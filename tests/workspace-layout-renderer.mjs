@@ -328,6 +328,16 @@ app.whenReady().then(async()=>{
  await until('!document.querySelector("dialog[open]") && document.activeElement.id==="btn-settings"')
  await press(' ',32)
  await until('document.activeElement.matches("#app-settings input[value=light]:checked")')
+ // Chromium queues the dialog's close event. Reopen the settings popover
+ // within the same event loop turn and verify the old dialog cannot take focus.
+ const reopenImmediately = () => {
+   document.getElementById('settings-reading').click()
+   document.querySelector('dialog.reading-settings[open]').close()
+   document.getElementById('btn-settings').click()
+ }
+ await run('(' + reopenImmediately.toString() + ')()')
+ await until('!document.querySelector("dialog.reading-settings")')
+ assert.ok(await run('document.activeElement.matches("#app-settings input[value=light]:checked")'), 'A delayed close stole focus from the reopened settings')
  await press('Escape',27)
  await until('!document.querySelector("#app-settings:popover-open") && document.activeElement.id==="btn-settings"')
  checks.push('settings follows system, supports native radio arrow keys and returns focus from reading layout and Escape')
