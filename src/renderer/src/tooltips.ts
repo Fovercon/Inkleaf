@@ -26,7 +26,7 @@ const hints: Record<string, string> = {
   'pc-check-updates': '联网检查官方插件目录，查找可用更新',
   'pc-local-update': '选择同一插件的新版文件夹，确认版本和权限后升级',
 }
-const panels: Record<string, string> = { 'btn-toggle-sidebar': '书库栏', 'btn-toggle-editor': '编辑面板', 'btn-toggle-preview': '阅读预览', 'btn-toggle-outline': '文档大纲' }
+const panels: Record<string, string> = { 'btn-toggle-sidebar': '书库栏', 'btn-toggle-editor': '编辑面板', 'btn-toggle-preview': '阅读预览', 'btn-toggle-outline': '文档大纲', 'btn-toggle-backlink': '反向链接与未链接提及' }
 /** Read at display time so toggles, update status and newly inserted buttons stay accurate. */
 function label(target: HTMLElement, heldTitle?: string): string {
   const panel = panels[target.id]

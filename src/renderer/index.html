@@ -19,6 +19,10 @@
     <symbol id="i-settings" viewBox="0 0 24 24"><path d="M3 7h4m5 0h9M3 17h10m5 0h3"/><circle cx="9.5" cy="7" r="2.5"/><circle cx="15.5" cy="17" r="2.5"/></symbol>
     <symbol id="i-chat" viewBox="0 0 24 24"><path d="M5 4h14a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-8l-6 4v-4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM7 9h10M7 13h6"/></symbol>
     <symbol id="i-book" viewBox="0 0 24 24"><path d="M12 6C8 3 5 3 2 4v15c3-1 6-1 10 2 4-3 7-3 10-2V4c-3-1-6-1-10 2zM12 6v15"/></symbol>
+    <symbol id="i-typeset" viewBox="0 0 24 24"><path d="M3 4v16m18-16v16M7 7h10M7 12h8M7 17h10"/></symbol>
+    <symbol id="i-layout" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M10 9v11"/></symbol>
+    <symbol id="i-layout-read" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M8 4v16M16 4v16"/></symbol>
+    <symbol id="i-layout-write" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/></symbol>
     <symbol id="i-outline" viewBox="0 0 24 24"><path d="M8 6h13M8 12h10M8 18h7M3 6h1M3 12h1M3 18h1"/></symbol>
     <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/></symbol>
     <symbol id="i-left" viewBox="0 0 24 24"><path d="m14 7-5 5 5 5"/></symbol>
@@ -33,40 +37,64 @@
 </svg>
 <header id="titlebar">
   <div class="app-brand" aria-label="墨页 · Inkleaf"><svg class="brand-mark" aria-hidden="true"><use href="#i-brand"/></svg><span>墨页<small>INKLEAF</small></span></div>
-  <div id="file-title"></div>
-  <div id="toolbar" role="toolbar" aria-label="文件与视图工具">
+  <div id="file-title" hidden></div>
+  <div id="toolbar" role="toolbar" aria-label="文件、阅读与设置">
     <div class="toolbar-group" role="group" aria-label="文件">
       <button id="btn-home" title="回到首页 (⇧⌘H)" data-shortcut="CmdOrCtrl+Shift+H" aria-label="回到首页" class="tb"><svg class="icon"><use href="#i-home"/></svg></button>
       <button id="btn-open-folder" title="打开文件夹 (⇧⌘O)" data-shortcut="CmdOrCtrl+Shift+O" aria-label="打开文件夹" class="tb"><svg class="icon"><use href="#i-folder"/></svg></button>
       <button id="btn-open-file" title="打开文件 (⌘O)" data-shortcut="CmdOrCtrl+O" aria-label="打开文件" class="tb"><svg class="icon"><use href="#i-file"/></svg></button>
       <button id="btn-new-file" title="新建文件 (⌘N)" data-shortcut="CmdOrCtrl+N" aria-label="新建文件" class="tb"><svg class="icon"><use href="#i-plus"/></svg></button>
     </div>
-    <span class="tb-sep"></span>
-    <div class="toolbar-group" role="group" aria-label="面板与阅读排版">
-      <button id="btn-toggle-sidebar" title="书库栏 (⌘\)" data-shortcut="CmdOrCtrl+\" aria-label="切换书库栏" class="tb"><svg class="icon"><use href="#i-sidebar"/></svg></button>
-      <button id="btn-toggle-editor" title="编辑面板 (⌘1)" data-shortcut="CmdOrCtrl+1" aria-label="切换编辑面板" class="tb"><svg class="icon"><use href="#i-edit"/></svg></button>
-      <button id="btn-toggle-preview" title="阅读面板 (⌘2)" data-shortcut="CmdOrCtrl+2" aria-label="切换阅读面板" class="tb"><svg class="icon"><use href="#i-book"/></svg></button>
-      <button id="btn-toggle-outline" title="大纲 (⌘3)" data-shortcut="CmdOrCtrl+3" aria-label="切换文档大纲" class="tb"><svg class="icon"><use href="#i-outline"/></svg></button>
-      <button id="btn-reading-settings" title="阅读排版：宽度与留白" aria-label="阅读排版：宽度与留白" class="tb">排版</button>
+    <button id="btn-layout-menu" popovertarget="layout-menu" title="切换工作区布局" class="tb tb-labeled"><svg class="icon" aria-hidden="true"><use href="#i-layout"/></svg><span>布局</span><svg class="icon layout-chevron" aria-hidden="true"><use href="#i-chev"/></svg></button>
+    <div class="toolbar-group toolbar-panes" role="group" aria-label="显示面板">
+      <button id="btn-toggle-sidebar" title="书库栏 (⌘\)" data-shortcut="CmdOrCtrl+\" aria-label="书库栏" aria-controls="sidebar" class="tb"><svg class="icon" aria-hidden="true"><use href="#i-sidebar"/></svg>书库</button>
+      <button id="btn-toggle-editor" title="编辑面板 (⌘1)" data-shortcut="CmdOrCtrl+1" aria-label="编辑面板" aria-controls="editor-pane" class="tb"><svg class="icon" aria-hidden="true"><use href="#i-edit"/></svg>编辑</button>
+      <button id="btn-toggle-preview" title="阅读面板 (⌘2)" data-shortcut="CmdOrCtrl+2" aria-label="阅读面板" aria-controls="preview-pane" class="tb"><svg class="icon" aria-hidden="true"><use href="#i-book"/></svg>阅读</button>
+      <button id="btn-toggle-outline" title="大纲 (⌘3)" data-shortcut="CmdOrCtrl+3" aria-label="文档大纲" aria-controls="outline-pane" class="tb"><svg class="icon" aria-hidden="true"><use href="#i-outline"/></svg>大纲</button>
     </div>
-    <span class="tb-sep"></span>
+    <button id="btn-reading-settings" title="阅读排版：字体、行距、宽度与留白" aria-label="阅读排版" aria-haspopup="dialog" class="tb tb-labeled"><svg class="icon" aria-hidden="true"><use href="#i-typeset"/></svg>排版</button>
+    <span class="tb-sep" aria-hidden="true"></span>
     <div class="toolbar-group" role="group" aria-label="工具与设置">
       <button id="btn-tools" title="创作与知识工具" aria-label="创作与知识工具" class="tb"><svg class="icon"><use href="#i-tools"/></svg></button>
-      <button id="btn-plugins" title="插件中心" aria-label="插件中心" class="tb"><svg class="icon"><use href="#i-plugins"/></svg></button>
-      <button id="btn-settings" title="设置：界面主题、模型连接与图表服务" aria-label="设置" popovertarget="app-settings" class="tb toolbar-settings"><svg class="icon"><use href="#i-settings"/></svg>设置</button>
+      <button id="btn-plugins" title="插件中心" aria-label="插件中心" class="tb tb-labeled"><svg class="icon" aria-hidden="true"><use href="#i-plugins"/></svg>插件</button>
+      <button id="btn-settings" title="设置：主题、阅读排版、模型连接与图表服务" aria-label="设置" popovertarget="app-settings" class="tb tb-labeled"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg>设置</button>
       <button id="btn-updates" title="检查更新" aria-label="检查软件更新" class="tb"><svg class="icon"><use href="#i-update"/></svg></button>
     </div>
   </div>
 </header>
-<section id="app-settings" popover aria-label="应用设置">
-  <label for="theme-choice">界面主题</label>
-  <select id="theme-choice">
-    <option value="auto">跟随系统</option><option value="light">暖白纸面</option><option value="sepia">羊皮纸</option><option value="green">护眼绿</option><option value="dark">深色</option>
-  </select>
-  <button id="btn-model-settings">模型连接…</button>
-  <button id="btn-diagram-settings">图表服务…</button>
+<section id="app-settings" popover aria-labelledby="settings-heading">
+  <div class="settings-header">
+    <h2 id="settings-heading">应用设置</h2>
+    <button class="settings-close" popovertarget="app-settings" popovertargetaction="hide" aria-label="关闭设置">×</button>
+  </div>
+  <fieldset class="theme-picker">
+    <legend>界面主题</legend>
+    <div class="theme-options"></div>
+  </fieldset>
+  <button id="settings-reading" class="settings-link" aria-haspopup="dialog">
+    <span>阅读排版</span><small>字体、行距与宽度</small><svg class="icon" aria-hidden="true"><use href="#i-chev"/></svg>
+  </button>
+  <section class="settings-services" aria-labelledby="settings-services-heading">
+    <h3 id="settings-services-heading">服务连接</h3>
+    <button id="btn-model-settings" class="settings-link" aria-haspopup="dialog">
+      <span>模型连接</span><small>划词翻译与 AI 问询</small><svg class="icon" aria-hidden="true"><use href="#i-chev"/></svg>
+    </button>
+    <button id="btn-diagram-settings" class="settings-link" aria-haspopup="dialog">
+      <span>图表服务</span><small>PlantUML 渲染</small><svg class="icon" aria-hidden="true"><use href="#i-chev"/></svg>
+    </button>
+  </section>
 </section>
 <div id="library-feedback" role="status" aria-live="polite" hidden></div>
+<section id="layout-menu" popover aria-label="工作区布局">
+  <h2>工作区布局</h2>
+  <button data-layout-mode="immersive"><svg class="icon" aria-hidden="true"><use href="#i-book"/></svg></button>
+  <button data-layout-mode="reading"><svg class="icon" aria-hidden="true"><use href="#i-layout-read"/></svg></button>
+  <button data-layout-mode="writing"><svg class="icon" aria-hidden="true"><use href="#i-layout-write"/></svg></button>
+  <button data-layout-mode="custom"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg></button>
+  <button id="btn-toggle-backlink" aria-controls="backlink-pane" data-shortcut="CmdOrCtrl+4">反向链接</button>
+  <button id="layout-reset">恢复当前预设</button>
+  <button id="layout-manage" aria-haspopup="dialog">保存与管理布局…</button>
+</section>
 <div id="workspace">
   <button id="sidebar-expand" title="展开书库栏 (⌘\)" data-shortcut="CmdOrCtrl+\" aria-label="展开书库栏"><svg class="icon"><use href="#i-right"/></svg></button>
   <aside id="sidebar" aria-label="书库">
@@ -86,17 +114,28 @@
   <div id="doc-wrap">
     <section id="library-empty" aria-label="选择文档">
       <div class="library-empty-card">
-        <div class="home-brand"><svg class="empty-icon" aria-hidden="true"><use href="#i-brand"/></svg></div>
-        <h2 id="library-empty-title">选择一篇文档，开始阅读</h2>
-        <p id="library-empty-description">从左侧选择一篇文档，或新建一页，记录此刻的想法。</p>
+        <div class="home-heading">
+          <svg class="empty-icon" aria-hidden="true"><use href="#i-brand"/></svg>
+          <h2 id="library-empty-title">选择一篇文档</h2>
+        </div>
+        <p id="library-empty-description"></p>
         <div class="empty-actions">
           <button id="library-new-file" class="primary"><svg class="icon"><use href="#i-plus"/></svg>新建一页</button>
-          <button id="home-switch-library" class="empty-button">最近书库</button>
-        <button id="library-open-file"><svg class="icon"><use href="#i-file"/></svg>打开文件</button>
+          <button id="library-open-file"><svg class="icon"><use href="#i-file"/></svg>打开文件</button>
+          <button id="home-switch-library"><svg class="icon"><use href="#i-folder"/></svg>切换书库</button>
         </div>
-        <div class="home-recent-block" id="home-recent-block" hidden>
-          <div class="home-recent-label">最近打开</div>
-          <div id="home-recent"></div>
+        <div id="home-activity" hidden>
+          <div id="home-lists">
+            <section id="home-recent-block" hidden>
+              <h3>最近文档</h3>
+              <div id="home-recent"></div>
+            </section>
+            <section id="home-library-block" hidden>
+              <h3>最近书库</h3>
+              <div id="home-libraries"></div>
+            </section>
+          </div>
+          <button id="home-toggle-recent" aria-controls="home-lists"></button>
         </div>
       </div>
     </section>
@@ -105,68 +144,62 @@
       <section id="editor-pane" aria-label="Markdown 编辑器"><div class="pane-heading"><span>编辑</span><small>MARKDOWN</small></div><div id="editor-host"></div></section>
       <div class="resizer" id="resizer-editor"></div>
   <section id="preview-pane" aria-label="阅读预览">
-    <div class="pane-heading"><span>阅读</span><button id="btn-ai-reader" title="AI 问询：在右侧解释选文与继续追问" aria-label="AI 问询" class="tb"><svg class="icon"><use href="#i-chat"/></svg>问询</button></div>
-    <div id="breadcrumb"></div>
+    <div class="pane-heading"><span>阅读</span><nav id="breadcrumb" aria-label="文档所在目录"></nav><button id="btn-ai-reader" title="AI 问询：在右侧解释选文与继续追问" aria-label="AI 问询" class="tb"><svg class="icon"><use href="#i-chat"/></svg>问询</button></div>
     <div id="preview-scroll"><div id="preview" class="md-preview"></div></div>
     <button id="back-top" title="返回顶部" aria-label="返回顶部"><svg class="icon"><use href="#i-up"/></svg></button>
   </section>
     </div>
   </div>
   <div class="resizer" id="resizer-outline"></div>
+  <button id="right-rail-expand" aria-label="展开右栏" title="展开大纲与反向链接栏" aria-controls="right-panes" hidden><svg class="icon" aria-hidden="true"><use href="#i-left"/></svg></button>
   <div id="right-panes">
+  <button id="right-rail-collapse" aria-label="收起右栏" title="收起整个右栏" aria-controls="right-panes"><svg class="icon" aria-hidden="true"><use href="#i-right"/></svg></button>
   <aside id="outline-pane" aria-label="文档大纲">
-    <div class="pane-heading"><span>大纲</span><small>OUTLINE</small></div>
+    <div class="pane-heading"><span>大纲</span></div>
     <nav id="outline" aria-label="标题导航"></nav>
   </aside>
   <aside id="backlink-pane" aria-label="反向链接">
-    <div class="pane-heading"><span>反向链接</span><small>LINKS</small></div>
+    <div class="pane-heading"><span>反向链接</span><span class="backlink-empty-count">0</span></div>
     <div id="backlink-list"></div>
   </aside>
   </div>
 </div>
 <div id="empty-state">
   <div class="empty-card">
-    <div class="empty-icon"><svg aria-hidden="true"><use href="#i-brand"/></svg></div>
-    <div class="empty-eyebrow">A QUIET PLACE FOR YOUR WORDS</div>
-    <h1>墨页<span>Inkleaf</span></h1>
-    <p class="empty-tagline">让文字，安静生长。</p>
-    <p class="empty-description">收藏一份灵感，展开一页思绪。<br>从你的 Markdown 文件或书库开始。</p>
+    <div class="home-heading">
+      <svg class="empty-icon" aria-hidden="true"><use href="#i-brand"/></svg>
+      <h1>墨页<span>Inkleaf</span></h1>
+    </div>
+    <p class="empty-description">打开一个文件夹作为书库，或将 Markdown 文件拖到这里。</p>
     <div class="empty-actions">
       <button id="empty-open-folder" class="primary"><svg class="icon"><use href="#i-folder"/></svg>打开书库<kbd data-shortcut="CmdOrCtrl+Shift+O">⇧⌘O</kbd></button>
-      <button id="empty-switch-library" class="empty-button">最近书库</button>
-        <button id="empty-open-file"><svg class="icon"><use href="#i-file"/></svg>打开文件<kbd data-shortcut="CmdOrCtrl+O">⌘O</kbd></button>
+      <button id="empty-open-file"><svg class="icon"><use href="#i-file"/></svg>打开文件<kbd data-shortcut="CmdOrCtrl+O">⌘O</kbd></button>
+      <button id="empty-switch-library" hidden>管理书库</button>
     </div>
-    <p class="empty-hint">也可以将文件夹或 .md 文件拖到这里</p>
-    <div class="empty-rule"></div>
-    <span class="empty-footnote">READ SLOWLY. WRITE FREELY.</span>
   </div>
 </div>
 <footer id="statusbar">
-  <span class="status-brand"><span class="leaf-dot"></span>让文字，安静生长。</span>
+  <span id="reading-progress" hidden>阅读进度 <progress max="100" value="0" aria-label="阅读进度"></progress><span aria-hidden="true">0%</span></span>
   <span id="save-state" role="status" aria-live="polite"></span>
   <button id="save-retry" hidden>重试保存</button>
-  <span id="editor-stats"></span>
+  <span id="editor-stats"><span id="character-count"></span><span id="cursor-position"></span></span>
   <span class="status-shortcut">快速切换 <kbd data-shortcut="CmdOrCtrl+P">⌘P</kbd></span>
 </footer>
-<div id="pc-overlay" role="dialog" aria-modal="true" aria-label="插件中心" aria-describedby="pc-hint">
+<div id="pc-overlay" role="dialog" aria-modal="true" aria-labelledby="pc-heading">
   <div class="pc-dialog">
-    <div class="pc-top"><span class="pc-heading">插件中心</span><button class="pc-close" aria-label="关闭插件中心">✕</button></div>
-    <p id="pc-hint" class="pc-subtitle">让工具顺应你的写作习惯。</p>
+    <header class="pc-top"><svg class="icon" aria-hidden="true"><use href="#i-plugins"/></svg><h2 id="pc-heading" tabindex="-1">插件中心</h2><button class="pc-close" aria-label="关闭插件中心">✕</button></header>
+    <nav class="pc-views" aria-label="插件导航">
+      <button data-view="installed" class="pc-nav selected" aria-pressed="true">已安装 <span id="pc-count-installed"></span></button>
+      <button data-view="discover" class="pc-nav" aria-pressed="false">发现插件 <span id="pc-count-discover"></span></button>
+      <button data-view="updates" class="pc-nav" aria-pressed="false">可用更新 <span id="pc-count-updates"></span></button>
+    </nav>
     <div class="pc-workspace">
-      <aside class="pc-sidebar">
-        <nav aria-label="插件导航">
-          <button data-view="installed" class="pc-nav selected" aria-pressed="true">已安装 <span id="pc-count-installed"></span></button>
-          <button data-view="discover" class="pc-nav" aria-pressed="false">发现插件 <span id="pc-count-discover"></span></button>
-          <button data-view="updates" class="pc-nav" aria-pressed="false">可用更新 <span id="pc-count-updates"></span></button>
-        </nav>
-        <p class="pc-sidebar-note">按需启用，专注文字。<br>内置插件随墨页更新。</p>
-      </aside>
       <section class="pc-browser" aria-label="插件列表">
         <div class="pc-searchbar">
-          <input id="pc-search" type="search" placeholder="搜索名称、说明或作者" aria-label="搜索插件">
-          <select id="pc-category" aria-label="插件分类"><option value="">全部分类</option></select>
+          <label for="pc-search">搜索插件<input id="pc-search" type="search" placeholder="名称、说明或作者"></label>
+          <label for="pc-category">分类<select id="pc-category"><option value="">全部分类</option></select></label>
         </div>
-        <div id="pc-summary"></div>
+        <div id="pc-summary" role="status"></div>
         <div id="pc-list" aria-busy="false"></div>
       </section>
       <section id="pc-detail" aria-label="插件详情"></section>
@@ -174,9 +207,9 @@
     <div id="pc-status" role="status" aria-live="polite" aria-atomic="true"></div>
     <div class="pc-footer">
       <button id="pc-reveal" class="pc-btn">打开插件文件夹</button>
-      <button id="pc-install" class="pc-btn primary">从文件夹安装…</button>
+      <button id="pc-install" class="pc-btn">从文件夹安装…</button>
       <button id="pc-check-updates" class="pc-btn">检查更新</button>
-      <button id="pc-refresh" class="pc-btn">刷新</button>
+      <button id="pc-refresh" class="pc-btn">刷新列表</button>
     </div>
   </div>
 </div>

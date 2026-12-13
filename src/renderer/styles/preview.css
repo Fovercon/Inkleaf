@@ -5,7 +5,8 @@
   margin: 0 auto;
   padding: 32px var(--reading-padding, 24px) 160px;
   font-size: calc(16px * var(--font-scale, 1));
-  line-height: 1.9;
+  line-height: var(--reading-line-height, 1.9);
+  font-family: var(--reading-font, var(--reading-default-font, var(--font-ui)));
   color: var(--text);
   word-wrap: break-word;
   -webkit-font-smoothing: antialiased;
@@ -15,7 +16,7 @@
 /* ---------- headings ---------- */
 .md-preview h1, .md-preview h2, .md-preview h3,
 .md-preview h4, .md-preview h5, .md-preview h6 {
-  font-family: var(--font-serif);
+  font-family: var(--reading-heading-font, var(--font-serif));
   font-weight: 600;
   line-height: 1.45;
   margin: 1.6em 0 0.65em;
@@ -73,7 +74,7 @@
   border-left: 3px solid var(--accent);
   background: color-mix(in srgb, var(--accent-soft) 55%, transparent);
   border-radius: 0 8px 8px 0;
-  color: var(--text-dim);
+  color: color-mix(in srgb, var(--text-dim) 50%, var(--text));
 }
 .md-preview blockquote p { margin: 0.55em 0; }
 
@@ -171,6 +172,34 @@
   white-space: nowrap;
 }
 .md-preview tr:nth-child(2n) td { background: color-mix(in srgb, var(--panel) 45%, transparent); }
+
+/* Document-specific details keep callouts and embedded plugin previews independent. */
+body[data-theme='xuan'] #preview :is(h1, h2) {
+  letter-spacing: .055em;
+  border-bottom: 3px double var(--border-strong);
+}
+body[data-theme='xuan'] #preview blockquote:not(.md-callout) {
+  color: var(--text);
+  border-left-width: 2px;
+  border-radius: 0;
+  padding-inline: 1.4em;
+}
+body[data-theme='xuan'] #preview pre { border-radius: 3px; }
+body[data-theme='xuan'] #preview th { border-bottom: 2px solid var(--accent); }
+body:is([data-theme='mist'], [data-theme='midnight']) #preview :is(h1, h2) {
+  font-weight: 650;
+  letter-spacing: 0;
+  border-bottom-color: var(--border-strong);
+}
+body:is([data-theme='mist'], [data-theme='midnight']) #preview blockquote:not(.md-callout) {
+  background: var(--accent-soft);
+  color: var(--text);
+}
+body:is([data-theme='mist'], [data-theme='midnight']) #preview pre { border-color: var(--border-strong); }
+body:is([data-theme='mist'], [data-theme='midnight']) #preview th {
+  color: var(--text);
+  background: var(--accent-soft);
+}
 
 /* ---------- media ---------- */
 .md-preview img {

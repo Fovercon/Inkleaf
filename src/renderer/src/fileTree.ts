@@ -107,6 +107,7 @@ export class FileTree {
   flash(path: string) {
     const row = this.host.querySelector<HTMLElement>(`.tree-row[data-path="${CSS.escape(path)}"]`)
     if (!row) return
+    row.scrollIntoView({ block: 'nearest', inline: 'nearest' })
     row.classList.remove('flash')
     void row.offsetWidth // restart animation
     row.classList.add('flash')

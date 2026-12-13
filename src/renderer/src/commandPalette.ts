@@ -5,7 +5,8 @@
  * Keyboard: ↑/↓ navigate, Enter open, Esc close.
  */
 
-import { escapeHtml } from './util'
+import { baseName, documentDirectory, documentRoot, escapeHtml } from './util'
+import { recentLibraryRoots } from './workspaces'
 import { searchSnippet } from './searchResult'
 import type { SearchMatch } from '../../shared/knowledge'
 
@@ -54,200 +55,220 @@ function fuzzyMatch(text: string, query: string): FuzzyResult | null {
 function highlightName(name: string, indices: number[], offset = 0): string {
   const set = new Set(indices.filter((i) => i >= offset).map((i) => i - offset))
   let html = ''
-  for (let i = 0; i < name.length; i++) {
-    html += set.has(i) ? `<span class="hl">${escapeHtml(name[i])}</span>` : escapeHtml(name[i])
+  let index = 0
+  for (const char of name) {
+    html += set.has(index) ? `<span class="hl">${escapeHtml(char)}</span>` : escapeHtml(char)
+    index += char.length
   }
   return html
 }
 
-type Row =
-  | { kind: 'file'; path: string; nameHtml: string; dir: string }
-  | { kind: 'header'; path: string; name: string; count: number }
-  | { kind: 'line'; hit: SearchMatch }
-
 export function openPalette(mode: PaletteMode, opts: PaletteOpts) {
-  // remove any existing palette
-  document.querySelector('.palette-overlay')?.remove()
+  const previous = document.querySelector<HTMLDialogElement>('.palette-overlay')
+  previous?.close()
+  previous?.remove()
 
-  const overlay = document.createElement('div')
+  const root = opts.libraryRoot()
+  const filesMode = mode === 'files'
+  const overlay = document.createElement('dialog')
   overlay.className = 'palette-overlay'
-  const box = document.createElement('div')
-  box.className = 'palette'
-  const input = document.createElement('input')
-  input.className = 'palette-input'
-  input.type = 'text'
-  input.placeholder = mode === 'files' ? '输入文件名，模糊匹配…' : '搜索书库全部文档…（/ 开头为正则）'
-  const list = document.createElement('div')
-  list.className = 'palette-list'
-  box.appendChild(input)
-  box.appendChild(list)
-  overlay.appendChild(box)
-  document.body.appendChild(overlay)
+  overlay.setAttribute('aria-labelledby', 'palette-title')
+  overlay.innerHTML = `
+    <div class="palette">
+      <div class="palette-heading">
+        <label id="palette-title" for="palette-query">${filesMode ? '快速切换' : '搜索全文'}</label>
+        <span class="palette-status" role="status"></span>
+      </div>
+      <div class="palette-field">
+        <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
+        <input class="palette-input" id="palette-query" type="text" autocomplete="off" spellcheck="false" autofocus
+          role="combobox" aria-controls="palette-results" aria-expanded="true" aria-autocomplete="list">
+      </div>
+      <div class="palette-list" id="palette-results" role="listbox" aria-label="搜索结果"></div>
+      <div class="palette-keys">
+        <span><kbd>↑</kbd><kbd>↓</kbd> 选择</span><span><kbd>Enter</kbd> 打开</span>
+        <button type="button"><kbd>Esc</kbd> 关闭</button>
+      </div>
+    </div>`
+  const input = overlay.querySelector('input')!
+  input.placeholder = filesMode ? '输入文件名或相对路径' : '输入关键词，或以 / 开头使用正则表达式'
+  const list = overlay.querySelector<HTMLElement>('.palette-list')!
+  const status = overlay.querySelector<HTMLElement>('.palette-status')!
+  document.body.append(overlay)
+  overlay.showModal()
 
-  let rows: Row[] = []
-  let selectable: Row[] = []
   let active = 0
   let revision = 0
-  let debounceTimer: number | null = null
-  let closed = false
-
+  let debounceTimer: number | undefined
+  const options: HTMLElement[] = []
   const close = () => {
-    closed = true
-    if (debounceTimer) clearTimeout(debounceTimer)
+    clearTimeout(debounceTimer)
+    overlay.close()
     overlay.remove()
   }
-  overlay.addEventListener('mousedown', (e) => {
+  overlay.addEventListener('cancel', close)
+  overlay.querySelector('button')!.addEventListener('click', close)
+  overlay.addEventListener('mousedown', e => {
     if (e.target === overlay) close()
   })
 
-  const renderRows = () => {
-    list.innerHTML = ''
-    selectable = rows.filter((r) => r.kind !== 'header')
-    if (!rows.length) {
-      const empty = document.createElement('div')
-      empty.className = 'palette-empty'
-      empty.textContent = mode === 'files' ? '没有匹配的文件' : '没有找到匹配内容'
-      list.appendChild(empty)
-      return
-    }
-    if (active >= selectable.length) active = Math.max(0, selectable.length - 1)
-    const activeRow = selectable[active]
-    for (const r of rows) {
-      const el = document.createElement('div')
-      if (r.kind === 'file') {
-        el.className = 'pal-row' + (r === activeRow ? ' active' : '')
-        el.innerHTML =
-          `<span class="pal-name">${r.nameHtml}</span>` +
-          `<span class="pal-path">${escapeHtml(r.dir)}</span>`
-        el.addEventListener('click', () => {
-          opts.onOpenFile(r.path)
-          close()
-        })
-      } else if (r.kind === 'header') {
-        el.className = 'pal-section'
-        el.innerHTML =
-          `<span class="pal-file">${escapeHtml(r.name)}</span>` +
-          `<span class="pal-count">${r.count} 处</span>`
-      } else {
-        el.className = 'pal-line' + (r === activeRow ? ' active' : '')
-        const location = document.createElement('span')
-        location.className = 'pal-lineno'
-        location.textContent = String(r.hit.line) + (r.hit.range ? ':' + r.hit.range.column : '')
-        const snippet = document.createElement('span')
-        snippet.className = 'pal-text'
-        snippet.append(searchSnippet(r.hit))
-        el.append(location, snippet)
-        el.addEventListener('click', () => {
-          opts.onOpenHit(r.hit)
-          close()
-        })
-      }
-      list.appendChild(el)
-    }
-    list.querySelector('.active')?.scrollIntoView({ block: 'nearest' })
+  // A delayed IPC response must never replace a newer query or switch libraries.
+  const current = (request: number) => {
+    if (!overlay.open || request !== revision) return false
+    if (opts.libraryRoot() === root) return true
+    close()
+    return false
+  }
+
+  const select = (index: number) => {
+    options[active]?.classList.remove('active')
+    options[active]?.setAttribute('aria-selected', 'false')
+    active = index
+    const row = options[index]
+    if (!row) return
+    row.classList.add('active')
+    row.setAttribute('aria-selected', 'true')
+    input.setAttribute('aria-activedescendant', row.id)
+    row.scrollIntoView({ block: 'nearest' })
+  }
+
+  const addOption = (row: HTMLElement, open: () => void) => {
+    row.id = 'pal-option-' + options.length
+    row.setAttribute('role', 'option')
+    row.setAttribute('aria-selected', 'false')
+    const request = revision
+    row.addEventListener('mousedown', e => e.preventDefault())
+    row.addEventListener('click', () => {
+      if (!current(request)) return
+      close()
+      open()
+    })
+    options.push(row)
+    list.append(row)
+  }
+
+  const empty = (message: string, hint: string) => {
+    status.textContent = message
+    list.innerHTML = '<div class="palette-empty"></div><div class="palette-hint"></div>'
+    list.firstElementChild!.textContent = message
+    list.lastElementChild!.textContent = hint
+  }
+
+  const fileRow = (path: string, dir: string, indices: number[] = [], byPath = false) => {
+    const row = document.createElement('div')
+    row.className = 'pal-row'
+    const name = baseName(path)
+    const nameHtml = highlightName(name, indices, byPath && dir ? dir.length + 1 : 0)
+    const dirHtml = highlightName(dir, byPath ? indices : [])
+    row.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#i-file"/></svg>' +
+      `<span class="pal-name">${nameHtml}</span><span class="pal-path">${dirHtml || '书库根目录'}</span>`
+    row.title = dir ? dir + '/' + name : name
+    addOption(row, () => opts.onOpenFile(path))
   }
 
   const searchFiles = async (q: string, request: number) => {
     const files = await opts.listFiles()
-    const root = opts.libraryRoot()
-    if (closed || request !== revision) return
-    if (!q) {
-      const rec = opts.recent().slice(0, 8)
-      rows = rec.map((p) => {
-        const name = p.split('/').pop() ?? p
-        const dir = root && p.startsWith(root + '/') ? p.slice(root.length + 1, p.lastIndexOf('/')) : p.slice(0, p.lastIndexOf('/'))
-        return { kind: 'file', path: p, nameHtml: highlightName(name, []), dir: dir || '（根目录）' }
-      })
-      renderRows()
-      return
+    if (!current(request)) return
+    const scored: { path: string; dir: string; result: FuzzyResult; byPath: boolean }[] = []
+    for (const path of files) {
+      const name = baseName(path)
+      const dir = documentDirectory(path, root)
+      const byName = fuzzyMatch(name, q)
+      const result = byName ?? (dir ? fuzzyMatch(dir + '/' + name, q) : null)
+      if (result) scored.push({ path, dir, result, byPath: !byName })
     }
-    const scored: { path: string; r: FuzzyResult; name: string }[] = []
-    for (const p of files) {
-      const name = p.split('/').pop() ?? p
-      const r = fuzzyMatch(name, q) ?? fuzzyMatch(p, q)
-      if (r) scored.push({ path: p, r, name })
-    }
-    scored.sort((a, b) => b.r.score - a.r.score || a.path.length - b.path.length)
-    rows = scored.slice(0, 30).map(({ path, r, name }) => {
-      const dir = root && path.startsWith(root + '/') ? path.slice(root.length + 1, path.lastIndexOf('/')) : path.slice(0, path.lastIndexOf('/'))
-      return {
-        kind: 'file',
-        path,
-        nameHtml: highlightName(name, r.indices, 0),
-        dir: dir || '（根目录）',
-      }
-    })
-    renderRows()
+    if (!scored.length) return empty('没有匹配的文件', '试试更短的文件名，或输入书库中的文件夹名。')
+    scored.sort((a, b) => b.result.score - a.result.score || a.path.length - b.path.length)
+    status.textContent = scored.length > 30 ? '显示前 30 项，共 ' + scored.length + ' 项' : scored.length + ' 个文件'
+    for (const { path, dir, result, byPath } of scored.slice(0, 30)) fileRow(path, dir, result.indices, byPath)
+    select(0)
   }
 
   const searchText = async (raw: string, request: number) => {
-    // '/'-prefixed queries switch the palette to regex matching;
-    // a trailing '/' (regex-literal habit) is tolerated and stripped
     const isRegex = raw.startsWith('/')
     let q = isRegex ? raw.slice(1) : raw
     if (isRegex && q.length > 1 && q.endsWith('/')) q = q.slice(0, -1)
+    if (!q) return empty('输入正则表达式', '在 / 后输入匹配规则，例如 /第[一二三]章/。')
     const results = await opts.searchText(q, isRegex)
-    if (closed || request !== revision) return
-    const root = opts.libraryRoot()
-    rows = []
-    let header: Extract<Row, { kind: 'header' }> | undefined
+    if (!current(request)) return
+    if (!results.length) return empty('没有找到匹配内容', isRegex ? '请检查正则表达式，或去掉开头的 / 搜索普通文本。' : '试试其他关键词，或在高级搜索中限定路径。')
+    const grouped = new Map<string, SearchMatch[]>()
     for (const hit of results) {
-      if (header?.path !== hit.path) {
-        const name = hit.path.split('/').pop() ?? hit.path
-        header = { kind: 'header', path: hit.path, name, count: 0 }
-        rows.push(header)
-      }
-      header.count++
-      rows.push({ kind: 'line', hit })
+      const hits = grouped.get(hit.path)
+      if (hits) hits.push(hit)
+      else grouped.set(hit.path, [hit])
     }
-    renderRows()
+    status.textContent = `${isRegex ? '正则 · ' : ''}显示 ${grouped.size} 篇文档中的 ${results.length} 处`
+    for (const [path, hits] of grouped) {
+      const title = document.createElement('div')
+      title.className = 'pal-section'
+      const name = baseName(path)
+      const dir = documentDirectory(path, root) || '书库根目录'
+      title.innerHTML = `<span class="pal-file">${escapeHtml(name)}</span><span class="pal-path">${escapeHtml(dir)}</span><span class="pal-count">${hits.length} 处</span>`
+      title.title = name + ' · ' + dir
+      list.append(title)
+      for (const hit of hits) {
+        const row = document.createElement('div')
+        row.className = 'pal-line'
+        const location = document.createElement('span')
+        location.className = 'pal-lineno'
+        location.textContent = String(hit.line) + (hit.range ? ':' + hit.range.column : '')
+        const snippet = document.createElement('span')
+        snippet.className = 'pal-text'
+        snippet.append(searchSnippet(hit))
+        row.append(location, snippet)
+        row.setAttribute('aria-label', `${name}，${dir}，第 ${hit.line} 行，${snippet.textContent}`)
+        addOption(row, () => opts.onOpenHit(hit))
+      }
+    }
+    select(0)
   }
 
   const run = () => {
     const q = input.value.trim()
     const request = ++revision
-    if (debounceTimer) clearTimeout(debounceTimer)
-    rows = []
-    selectable = []
+    clearTimeout(debounceTimer)
+    options.length = 0
     active = 0
+    input.removeAttribute('aria-activedescendant')
     list.replaceChildren()
+    list.scrollTop = 0
+    if (!q) {
+      if (!filesMode) return empty('搜索当前书库', '输入关键词查找正文，输入 / 开始正则搜索。')
+      const recent = opts.recent().slice(0, 8)
+      if (!recent.length) return empty('还没有最近文档', '输入文件名或相对路径，查找当前书库中的文档。')
+      const roots = recentLibraryRoots()
+      status.textContent = '最近打开'
+      for (const path of recent) {
+        const owner = documentRoot(path, root, roots)
+        fileRow(path, documentDirectory(path, owner, owner !== root))
+      }
+      select(0)
+      return
+    }
+    status.textContent = '正在搜索…'
     debounceTimer = window.setTimeout(() => {
-      void (mode === 'files' ? searchFiles(q, request) : q ? searchText(q, request) : renderRows())
+      const search = filesMode ? searchFiles : searchText
+      void search(q, request).catch(() => {
+        if (current(request)) empty('搜索失败', '请检查书库是否可用，再重新搜索。')
+      })
     }, 130)
   }
 
   input.addEventListener('input', run)
-  input.addEventListener('keydown', (e) => {
+  input.addEventListener('keydown', e => {
     e.stopPropagation()
+    if (e.isComposing) return
     if (e.key === 'Escape') {
+      e.preventDefault()
       close()
     } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault()
-      if (!selectable.length) return
-      if (e.key === 'ArrowDown') active = (active + 1) % selectable.length
-      else active = (active - 1 + selectable.length) % selectable.length
-      renderRows()
+      if (options.length) select((active + (e.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length)
     } else if (e.key === 'Enter') {
-      const r = selectable[active]
-      if (r && r.kind !== 'header') {
-        if (r.kind === 'line') opts.onOpenHit(r.hit)
-        else opts.onOpenFile(r.path)
-        close()
-      }
+      e.preventDefault()
+      options[active]?.click()
     }
   })
-  document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && !closed) close()
-  }, { once: true })
-
-  // initial content: recent files (files mode) / hint (search mode)
-  if (mode === 'files') void searchFiles('', revision)
-  else {
-    rows = []
-    const hint = document.createElement('div')
-    hint.className = 'palette-empty'
-    hint.textContent = '输入关键词，搜索书库内所有文档内容'
-    list.appendChild(hint)
-  }
-  setTimeout(() => input.focus())
+  run()
 }

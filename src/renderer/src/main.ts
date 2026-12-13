@@ -3,8 +3,10 @@ import '../styles/preview.css'
 import 'katex/dist/katex.min.css'
 
 import { getState, saveState, runtime, PaneKey, ThemePref } from './state'
-import { escapeHtml } from './util'
-import { applyTheme, setTheme, onThemeChange, currentTheme } from './theme'
+import { escapeHtml, documentDirectory, documentRoot } from './util'
+import { renderHomeActivity } from './home'
+import { applyTheme, setTheme, onThemeChange, isDark, setupThemePicker } from './theme'
+import { themes } from '../../shared/themes'
 import { FileTree } from './fileTree'
 import { reviewSaveConflict, ConflictDeferred } from './saveConflictDialog'
 import { EditorPane, SaveConflict, writeDraft } from './editor'
@@ -32,13 +34,14 @@ import { openHistory, openProperties, type DocumentToolsContext } from './docume
 import { openMedia } from './mediaTools'
 import { openTable } from './tableTools'
 import { openDaily, openTemplates } from './writingTools'
-import { normalizeLibraryRoot, rememberLibrary, saveLibraryWorkspace, libraryWorkspace, openLibraries, openLayouts } from './workspaces'
+import { normalizeLibraryRoot, recentLibraryRoots, rememberLibrary, saveLibraryWorkspace, libraryWorkspace, openLibraries, openLayouts } from './workspaces'
 import { openAdvancedSearch, openTagRename } from './searchTools'
 import { revealSearchResult, verifySearchRevision } from './searchResult'
 import type { SearchMatch } from '../../shared/knowledge'
 import { applyReadingSettings, openReadingSettings } from './readingSettings'
 import { toolDialog, element } from './toolDialog'
-import { registerPanel, listPanels, getPanel, attachPanelResizers, type PanelDef } from './panels'
+import { registerPanel, listPanels, getPanel, attachPanelResizers, fitWorkspace, type PanelDef, type PanelSlot } from './panels'
+import { setupLayoutMenu, updateLayoutMenu } from './layoutModes'
 
 const $ = (s: string) => document.querySelector<HTMLElement>(s)!
 
@@ -121,6 +124,27 @@ function registerBuiltinPanels() {
 }
 
 let modelDocument: string | null | undefined
+let preferredRail: PanelSlot | undefined
+
+function applyWorkspaceMode() {
+  // Reflow can change line wrapping considerably. Keep the same paragraph in
+  // view when moving between a wide reading surface and a split editor.
+  const top = previewScroll.getBoundingClientRect().top
+  const anchor = previewScroll.scrollTop > 0 && previewScroll.clientHeight
+    ? [...preview.children].find(node => node.getBoundingClientRect().bottom > top)
+    : undefined
+  const offset = anchor ? anchor.getBoundingClientRect().top - top : 0
+  preferredRail = undefined
+  positionPanes(() => {
+    applyLayout()
+    if (anchor && previewScroll.clientHeight) {
+      previewScroll.scrollTop += anchor.getBoundingClientRect().top - previewScroll.getBoundingClientRect().top - offset
+    }
+    applyFocusModes()
+    editor.setTypewriter(getState().typewriter)
+  }, true)
+}
+
 function applyLayout() {
   if (modelDocument !== runtime.currentFile) {
     modelDocument = runtime.currentFile
@@ -130,8 +154,7 @@ function applyLayout() {
   const collapsed = (id: string) => !!s.collapsed[id]
   editorPane.classList.toggle('pane-collapsed', collapsed('editor'))
   previewPane.classList.toggle('pane-collapsed', collapsed('preview'))
-  // Keep all four panes usable when the window is narrowed, without changing
-  // the user's saved widths for the next full-size window.
+  updateLayoutMenu()
   const width = $('#workspace').clientWidth
   const panelWidth = (p: PanelDef) => {
     const owner = p.sharesWidth ? getPanel(p.sharesWidth) ?? p : p
@@ -139,69 +162,57 @@ function applyLayout() {
     return Number.isFinite(saved) ? Math.min(owner.max, Math.max(owner.min, saved)) : owner.defaultWidth
   }
   const right = listPanels().filter(p => p.slot === 'right' && !collapsed(p.id))
-  const rightWidth = Math.max(0, ...right.map(panelWidth))
+  const rightWidth = collapsed('rightRail') ? 0 : Math.max(0, ...right.map(panelWidth))
+  const leftWidth = collapsed('sidebar') ? 0 : panelWidth(getPanel('sidebar')!)
+  const split = !!runtime.currentFile && !collapsed('editor') && !collapsed('preview')
+  const fit = fitWorkspace(width, split, leftWidth, rightWidth, preferredRail)
   const editorWidth = Number.isFinite(s.widths.editor) ? Math.min(1400, Math.max(240, s.widths.editor)) : 400
-  let desiredWidth = !collapsed('editor') && !collapsed('preview') ? editorWidth : 0
-  for (const p of listPanels()) if (p.slot === 'left' && !collapsed(p.id)) desiredWidth += panelWidth(p)
-  desiredWidth += rightWidth
-  const scale = Math.min(1, Math.max(0, width - 260) / Math.max(1, desiredWidth))
   for (const p of listPanels()) {
-    const c = collapsed(p.id)
+    const c = collapsed(p.id) || !fit[p.slot]
     const visibilityChanged = p.el.classList.contains('pane-collapsed') !== c
     p.el.classList.toggle('pane-collapsed', c)
     if (p.id === 'backlink' && visibilityChanged) void refreshBacklinks(runtime.currentFile)
     // sharesWidth 面板（右栏堆叠）不设自身宽度，随容器铺满
-    p.el.style.width = p.slot === 'left' && !c ? `${Math.round(panelWidth(p) * scale)}px` : ''
+    p.el.style.width = p.slot === 'left' && !c ? `${fit.left}px` : ''
     p.onLayout?.(c)
     $(`#btn-toggle-${p.id}`)?.setAttribute('aria-pressed', String(!c))
   }
-  $('#right-panes').style.width = `${Math.round(rightWidth * scale)}px`
-  $('#right-panes').classList.toggle('pane-collapsed', !right.length)
-  $('#resizer-outline').classList.toggle('pane-collapsed', !right.length)
+  $('#right-panes').style.width = `${fit.right}px`
+  $('#right-panes').classList.toggle('pane-collapsed', !fit.right)
+  $('#resizer-outline').classList.toggle('pane-collapsed', !fit.right)
+  $('#resizer-sidebar').classList.toggle('pane-collapsed', !fit.left)
+  $('#right-rail-expand').hidden = !!fit.right || !runtime.currentFile || s.layoutMode === 'immersive'
+  $('#sidebar-expand').hidden = s.layoutMode === 'immersive' && !!runtime.currentFile
   // with the preview hidden the editor takes over the full area
   const editorFills = collapsed('preview') && !collapsed('editor')
   editorPane.classList.toggle('fill', editorFills)
-  editorPane.style.width = editorFills ? '' : `${editorWidth * scale}px`
+  const previewReserve = Math.min(340, Math.ceil(fit.documentWidth / 2))
+  editorPane.style.width = editorFills ? '' : `${Math.min(editorWidth, fit.documentWidth - previewReserve)}px`
   $('#resizer-editor').classList.toggle('pane-collapsed', collapsed('editor') || collapsed('preview'))
   $('#btn-toggle-editor').setAttribute('aria-pressed', String(!collapsed('editor')))
   $('#btn-toggle-preview').setAttribute('aria-pressed', String(!collapsed('preview')))
   emptyState.classList.toggle('visible', !runtime.currentFile && !runtime.libraryRoot)
   $('#library-empty').classList.toggle('visible', !runtime.currentFile && !!runtime.libraryRoot)
-  $('#library-empty-title').textContent = tree.hasDocuments ? '选择一篇文档，开始阅读' : '书库还是空的'
-  $('#library-empty-description').textContent = tree.hasDocuments
-    ? '从左侧选择一篇文档，或新建一页，记录此刻的想法。'
-    : '这里还没有 Markdown 文档。新建一页，让文字开始生长。'
-  if (!runtime.currentFile && tabs.count) {
-    $('#library-empty-title').textContent = '继续阅读'
-    $('#library-empty-description').textContent = '点击上方标签回到刚才的文档，或从书库中另选一篇。'
-  }
-  if (!runtime.currentFile && runtime.libraryRoot) renderHome()
+  if (!runtime.currentFile) renderHome()
 }
 
-/** 首页的最近打开列表：点击打开，⌘/Ctrl 点击新标签打开 */
 function renderHome() {
-  const block = $('#home-recent-block')
-  const host = $('#home-recent')
-  if (!block || !host) return
-  host.innerHTML = ''
-  const root = runtime.libraryRoot
-  const rec = getState().recent.slice(0, 6)
-  block.hidden = rec.length === 0
-  for (const p of rec) {
-    const item = document.createElement('button')
-    item.className = 'home-recent-item'
-    const name = p.split('/').pop() ?? p
-    const dir =
-      root && p.startsWith(root + '/')
-        ? p.slice(root.length + 1, p.lastIndexOf('/')) || '（书库根目录）'
-        : p.slice(0, p.lastIndexOf('/'))
-    item.innerHTML = `<span class="hri-name"></span><span class="hri-dir"></span>`
-    ;(item.querySelector('.hri-name') as HTMLElement).textContent = name
-    ;(item.querySelector('.hri-dir') as HTMLElement).textContent = dir
-    item.title = p
-    item.addEventListener('click', (e) => void openFile(p, e.metaKey || e.ctrlKey ? { newTab: true } : undefined))
-    host.appendChild(item)
+  if (runtime.currentFile) return
+  if (runtime.libraryRoot) {
+    $('#library-empty-title').textContent = tabs.count ? '继续阅读' : tree.hasDocuments ? '选择一篇文档' : '书库还是空的'
+    $('#library-empty-description').textContent = tabs.count
+      ? '点击上方标签回到文档，或从书库中另选一篇。'
+      : tree.hasDocuments ? '从书库打开文档，或新建一页开始写作。' : '新建第一页，或将 Markdown 文件放入书库文件夹。'
   }
+  renderHomeActivity(runtime.libraryRoot, getState().recent, openRecentDocument, openLibrary)
+}
+
+function openRecentDocument(path: string, newTab: boolean) {
+  void openFile(path, { newTab, fromRecent: true })
+}
+
+function showRecentLibraries() {
+  openLibraries(openLibrary, openFolderAction, renderHome)
 }
 
 function togglePane(key: PaneKey) {
@@ -211,9 +222,30 @@ function togglePane(key: PaneKey) {
     const other: PaneKey = key === 'editor' ? 'preview' : 'editor'
     if (s.collapsed[other]) s.collapsed[other] = false
   }
-  s.collapsed[key] = !s.collapsed[key]
+  const panel = getPanel(key)
+  if (panel) {
+    const opening = panel.el.classList.contains('pane-collapsed')
+    if (opening && panel.slot === 'right') s.collapsed.rightRail = false
+    preferredRail = opening ? panel.slot : undefined
+    s.collapsed[key] = !opening
+  } else {
+    s.collapsed[key] = !s.collapsed[key]
+    preferredRail = undefined
+  }
   saveState()
   applyLayout()
+}
+
+function showRightRail(show: boolean) {
+  const { collapsed } = getState()
+  collapsed.rightRail = !show
+  if (show && collapsed.outline && collapsed.backlink) collapsed.outline = false
+  preferredRail = show ? 'right' : undefined
+  saveState()
+  applyLayout()
+  const target = show ? $('#right-rail-collapse') : $('#right-rail-expand')
+  if (!target.hidden) target.focus()
+  else $('#btn-toggle-outline').focus()
 }
 
 // ---------------- files ----------------
@@ -239,7 +271,8 @@ function updateLibraryFeedback() {
   feedback.classList.toggle('error', !busy && !!libraryFailure)
   document.body.classList.toggle('library-loading', busy)
   sidebar.setAttribute('aria-busy', String(libraryLoads > 0))
-  for (const id of ['btn-open-folder', 'empty-open-folder', 'btn-open-file', 'empty-open-file', 'library-open-file', 'btn-new-file', 'library-new-file']) {
+  $('#home-activity').inert = busy || choosingFile
+  for (const id of ['btn-open-folder', 'empty-open-folder', 'btn-open-file', 'empty-open-file', 'library-open-file', 'btn-new-file', 'library-new-file', 'empty-switch-library', 'home-switch-library']) {
     const button = $('#' + id) as HTMLButtonElement
     button.disabled = busy || choosingFile
     button.classList.toggle('is-loading', busy && (id === 'btn-open-folder' || id === 'empty-open-folder'))
@@ -271,7 +304,7 @@ function rememberCurrentWorkspace() {
   })
 }
 
-type OpenLibraryOptions = { restoreSession?: boolean }
+type OpenLibraryOptions = { restoreSession?: boolean; deferActivation?: boolean; forDocument?: boolean }
 function openLibrary(root: string, options?: OpenLibraryOptions): Promise<boolean> {
   return withLibraryLoading(() => serializeNavigation(() => openLibraryNow(root, options)))
 }
@@ -297,7 +330,12 @@ async function openLibraryNow(root: string, options?: OpenLibraryOptions): Promi
     const filterInput = $('#tree-filter-input') as HTMLInputElement
     filterInput.value = ''
     const state = getState()
-    state.collapsed.sidebar = false
+    // An explicit “Open library” must always reveal its tree. Loading a file
+    // from outside this library should leave the chosen layout untouched.
+    if (!options?.restoreSession && !options?.forDocument) {
+      state.collapsed.sidebar = false
+      preferredRail = 'left'
+    }
     state.expandedDirs = remembered?.expanded ?? state.expandedDirs.filter(path => isInLibrary(path, normalized))
     const documentCount = tree.load(treeData, true)
     saveState()
@@ -306,7 +344,7 @@ async function openLibraryNow(root: string, options?: OpenLibraryOptions): Promi
     rememberLibrary(normalized, documentCount)
     if (remembered?.tabs.length) {
       tabs.restorePaths(remembered.tabs, remembered.activeIndex)
-      if (remembered.home) closeFileUi(true)
+      if (remembered.home || options?.deferActivation) closeFileUi(true)
       else if (tabs.activePath) await openFileNow(tabs.activePath)
     }
     persistSession()
@@ -593,12 +631,15 @@ function closeFileUi(keepTabs = false) {
   renderTabs()
 }
 
-type OpenDocumentOptions = { line?: number; newTab?: boolean; anchor?: string }
+type OpenDocumentOptions = { line?: number; newTab?: boolean; anchor?: string; fromRecent?: boolean }
 
 function openFile(path: string, opts?: OpenDocumentOptions): Promise<boolean> {
   const operation = () => serializeNavigation(async () => {
     if (!isInLibrary(path)) {
-      const switchLibrary = () => openLibraryNow(parentDirectory(path))
+      // Resolve after all prior navigation has finished. Restore background tabs
+      // without briefly opening another document or moving it to the top of recents.
+      const root = opts?.fromRecent ? documentRoot(path, null, recentLibraryRoots()) : null
+      const switchLibrary = () => openLibraryNow(root ?? parentDirectory(path), { deferActivation: opts?.fromRecent, forDocument: true })
       const opened = libraryLoads ? await switchLibrary() : await withLibraryLoading(switchLibrary)
       if (!opened) return false
     }
@@ -635,10 +676,14 @@ async function openFileNow(path: string, opts?: OpenDocumentOptions): Promise<bo
       if (s.sidebarTab === 'recent') renderRecent()
       const next = existing ? tabs.removePath(path) : tabs.get()
       if (!editor.currentPath || editor.currentPath === path || tabs.indexOf(editor.currentPath) < 0) {
-        editor.clear()
-        runtime.currentFile = null
-        if (next && next.path !== path) return openFileNow(next.path)
-        closeFileUi()
+        // Session restore can fall back to another tab. A recent-file click
+        // targets one specific document, so leave all other tabs in the background.
+        if (!opts?.fromRecent && next && next.path !== path) {
+          editor.clear()
+          runtime.currentFile = null
+          return openFileNow(next.path)
+        }
+        closeFileUi(!!opts?.fromRecent)
       }
       showDocumentError('无法打开文件', error)
       return false
@@ -667,16 +712,23 @@ async function openFileNow(path: string, opts?: OpenDocumentOptions): Promise<bo
       editor.setDirty(wasDirty)
       if (wasDirty && sess.diskContent !== diskContent) editor.pauseForConflict(new SaveConflict(path, diskContent))
     } else editor.openFile(path, diskContent)
+    if (!editor.isDirty()) updateSaveStatus(false)
     if (!sess.dirty) sess.diskContent = diskContent
     sess.stale = false
     const name = path.split('/').pop() ?? path
     fileTitle.textContent = name
     document.title = `${name} — 墨页 · Inkleaf`
     await renderPreview(previewScroll, preview, editor.getContent(), path)
+    // Home hides the document body. Mount the active panes before restoring
+    // scroll or navigating to a heading, otherwise Chromium clamps it to zero.
     const saved = restored ? sess.scrollY : getState().scrollByPath[path]
     const line = opts?.line ?? (opts?.anchor ? findHeadingLine(path, opts.anchor) : undefined)
-    if (line) jumpToLine(line)
-    else previewScroll.scrollTop = saved ?? 0
+    positionPanes(() => {
+      applyLayout()
+      renderTabs()
+      if (line) jumpToLine(line)
+      else previewScroll.scrollTop = saved ?? 0
+    }, !line)
     outline.updateActiveHeading()
     tabs.capturePath(path, editor.exportState(), previewScroll.scrollTop, editor.isDirty())
     const s = getState()
@@ -685,8 +737,6 @@ async function openFileNow(path: string, opts?: OpenDocumentOptions): Promise<bo
     if (s.sidebarTab === 'recent') renderRecent()
     updateBreadcrumb()
     void refreshBacklinks(runtime.currentFile)
-    applyLayout()
-    renderTabs()
     return true
   } catch (error) {
     showDocumentError('无法切换文档，当前编辑仍已保留', error)
@@ -737,48 +787,38 @@ function updateBreadcrumb() {
   const bc = $('#breadcrumb')
   const cur = runtime.currentFile
   const root = runtime.libraryRoot
-  bc.innerHTML = ''
-  if (!cur) return
-  const rel = root && cur.startsWith(root + '/') ? cur.slice(root.length + 1) : cur
-  const segs = rel.split('/')
-  let acc = root ?? ''
-  segs.forEach((seg, i) => {
-    if (i < segs.length - 1) {
-      acc = acc ? `${acc}/${seg}` : seg
-      const btn = document.createElement('button')
-      btn.className = 'crumb'
-      btn.textContent = seg
-      btn.title = acc
-      btn.addEventListener('click', () => revealFolderInTree(acc))
-      bc.appendChild(btn)
-      const sep = document.createElement('span')
-      sep.className = 'crumb-sep'
-      sep.textContent = '/'
-      bc.appendChild(sep)
-    } else {
-      const curEl = document.createElement('span')
-      curEl.className = 'crumb cur'
-      curEl.textContent = seg
-      bc.appendChild(curEl)
-    }
-  })
+  bc.replaceChildren()
+  if (!cur || !root || !isInLibrary(cur, root)) return
+  // The active tab already names this file. Only include navigable ancestors.
+  const dirs = cur.slice(root === '/' ? 1 : root.length + 1).split('/').slice(0, -1)
+  let parent = root === '/' ? '' : root
+  for (const segment of dirs) {
+    const folder = parent + '/' + segment
+    parent = folder
+    if (bc.childElementCount) bc.append(element('span', '/', 'crumb-sep'))
+    const btn = element('button', segment, 'crumb')
+    btn.title = folder
+    btn.addEventListener('click', () => revealFolderInTree(folder))
+    bc.append(btn)
+  }
 }
 
 function revealFolderInTree(folder: string) {
   if (!runtime.libraryRoot) return
-  if (getState().collapsed.sidebar) togglePane('sidebar')
-  const rel = folder.slice(runtime.libraryRoot.length)
-  const parts = rel.split('/').filter(Boolean)
+  if (sidebar.classList.contains('pane-collapsed')) togglePane('sidebar')
+  const parts = folder.slice(runtime.libraryRoot.length).split('/').filter(Boolean)
   const set = new Set(getState().expandedDirs)
-  let acc = runtime.libraryRoot
+  let acc = runtime.libraryRoot === '/' ? '' : runtime.libraryRoot
   for (const p of parts) {
-    acc = `${acc}/${p}`
+    acc += '/' + p
     set.add(acc)
   }
   getState().expandedDirs = [...set]
-  saveState()
   setSidebarTab('files')
-  void tree.refresh().then(() => tree.flash(folder))
+  const filter = $('#tree-filter-input') as HTMLInputElement
+  filter.value = ''
+  tree.setFilter('')
+  tree.flash(folder)
 }
 
 function setSidebarTab(tab: 'files' | 'recent' | 'tags') {
@@ -809,17 +849,15 @@ function renderRecent() {
     host.appendChild(empty)
     return
   }
-  const root = runtime.libraryRoot
+  const roots = recentLibraryRoots()
   rec.forEach((p) => {
     const item = document.createElement('div')
     item.className = 'recent-item'
     const name = p.split('/').pop() ?? p
-    const dir =
-      root && p.startsWith(root + '/')
-        ? p.slice(root.length + 1, p.lastIndexOf('/')) || '（书库根目录）'
-        : p.slice(0, p.lastIndexOf('/'))
+    const root = documentRoot(p, runtime.libraryRoot, roots)
+    const dir = documentDirectory(p, root, root !== runtime.libraryRoot) || '书库根目录'
     item.innerHTML = `<div class="ri-name">${escapeHtml(name)}</div><div class="ri-dir">${escapeHtml(dir)}</div>`
-    item.addEventListener('click', (e) => void openFile(p, e.metaKey || e.ctrlKey ? { newTab: true } : undefined))
+    item.addEventListener('click', e => openRecentDocument(p, e.metaKey || e.ctrlKey))
     host.appendChild(item)
   })
 }
@@ -909,7 +947,7 @@ function jumpToLine(line: number) {
   editor.scrollToLine(line)
 }
 
-let positionSearchPanes = (position: () => void) => position()
+let positionPanes: ReturnType<typeof setupSync> = position => position()
 
 async function openSearchResult(hit: SearchMatch, newTab = false) {
   if (!await openFile(hit.path, { newTab, line: hit.range ? undefined : hit.line })) return
@@ -925,7 +963,7 @@ async function openSearchResult(hit: SearchMatch, newTab = false) {
     }
     if (editor.currentPath !== hit.path) return
     if (view.state.doc !== doc) throw new Error('文档自搜索后已有修改，请重新搜索。')
-    positionSearchPanes(() => revealSearchResult(hit, view, preview, previewScroll, () => {
+    positionPanes(() => revealSearchResult(hit, view, preview, previewScroll, () => {
       if (getState().collapsed.editor) togglePane('editor')
     }))
   } catch (error) { showDocumentError('无法定位搜索结果', error) }
@@ -948,7 +986,7 @@ function paletteOpts(newTab = false) {
     searchText: (q: string, isRegex?: boolean) => window.mdr.searchText(q, isRegex),
     recent: () => getState().recent,
     libraryRoot: () => runtime.libraryRoot,
-    onOpenFile: (p: string) => void openFile(p, { newTab }),
+    onOpenFile: (p: string) => openRecentDocument(p, newTab),
     onOpenHit: (hit: SearchMatch) => void openSearchResult(hit, newTab),
   }
 }
@@ -1114,9 +1152,9 @@ function openDocumentTools() {
 }
 
 function registerBuiltinCommands() {
-  registerCommand({ id: 'reading-settings', title: '阅读排版：宽度与留白…', run: openReadingSettings })
-  registerCommand({ id: 'recent-libraries', title: '最近书库与切换…', run: () => openLibraries(openLibrary, openFolderAction) })
-  registerCommand({ id: 'workspace-layouts', title: '阅读与写作布局…', run: () => openLayouts(() => { applyFocusModes(); editor.setTypewriter(getState().typewriter); applyLayout() }) })
+  registerCommand({ id: 'reading-settings', title: '阅读排版：字体、行距、宽度与留白…', run: openReadingSettings })
+  registerCommand({ id: 'recent-libraries', title: '最近书库与切换…', run: showRecentLibraries })
+  registerCommand({ id: 'workspace-layouts', title: '阅读与写作布局…', run: () => openLayouts(applyWorkspaceMode) })
   registerCommand({ id: 'edit-image', title: '图片尺寸与文字…', run: () => openMedia(documentTools, true), when: () => !!runtime.currentFile })
   registerCommand({ id: 'edit-link', title: '链接文字与地址…', run: () => openMedia(documentTools, false), when: () => !!runtime.currentFile })
   registerCommand({ id: 'insert-toc', title: '插入正文目录 [TOC]', run: async () => { const file=runtime.currentFile; if(!file)return; const text=editor.getContent(),sel=editor.sourceSelection(); await documentTools.edit(file,text,text.slice(0,sel.from)+'\n\n[TOC]\n\n'+text.slice(sel.to)) }, when: () => !!runtime.currentFile })
@@ -1153,11 +1191,9 @@ function registerBuiltinCommands() {
   registerCommand({ id: 'toggle-outline', title: '切换大纲', run: () => togglePane('outline') })
   registerCommand({ id: 'toggle-backlink', title: '切换反向链接', run: () => togglePane('backlink') })
   // 主题与字号
-  registerCommand({ id: 'theme-light', title: '浅色主题', run: () => setTheme('light') })
-  registerCommand({ id: 'theme-sepia', title: '羊皮纸主题', run: () => setTheme('sepia') })
-  registerCommand({ id: 'theme-green', title: '护眼绿主题', run: () => setTheme('green') })
-  registerCommand({ id: 'theme-dark', title: '深色主题', run: () => setTheme('dark') })
-  registerCommand({ id: 'theme-auto', title: '跟随系统主题', run: () => setTheme('auto') })
+  for (const { id, label } of themes) {
+    registerCommand({ id: 'theme-' + id, title: label + '主题', run: () => setTheme(id) })
+  }
   registerCommand({ id: 'zoom-in', title: '放大字号', run: () => zoomFont(0.1) })
   registerCommand({ id: 'zoom-out', title: '缩小字号', run: () => zoomFont(-0.1) })
   registerCommand({ id: 'zoom-reset', title: '重置字号', run: () => applyFontScale(1) })
@@ -1174,28 +1210,62 @@ function registerBuiltinCommands() {
 
 function setupAppSettings() {
   const trigger = $('#btn-settings'), popover = $('#app-settings')
-  const theme = document.querySelector<HTMLSelectElement>('#theme-choice')!
+  const choices = setupThemePicker($('#app-settings .theme-options'))
   const align = () => {
     const anchor = trigger.getBoundingClientRect()
-    popover.style.top = `${anchor.bottom + 6}px`
-    popover.style.right = `${Math.max(10, window.innerWidth - anchor.right)}px`
+    popover.style.setProperty('--settings-top', `${anchor.bottom + 6}px`)
+    popover.style.setProperty('--settings-right', `${window.innerWidth - anchor.right}px`)
   }
-  popover.addEventListener('beforetoggle', align)
+  popover.addEventListener('beforetoggle', event => {
+    if (event.newState !== 'open') return
+    align()
+    for (const choice of choices) choice.autofocus = choice.checked
+  })
   window.addEventListener('resize', () => { if (popover.matches(':popover-open')) align() })
-  theme.value = getState().theme
-  theme.onchange = () => setTheme(theme.value as ThemePref)
-  onThemeChange(() => { theme.value = getState().theme })
-  const open = (section: 'model' | 'diagram') => {
+  const open = (showDialog: () => void) => {
     popover.hidePopover()
     trigger.focus()
-    void openServiceSettings(section)
+    showDialog()
   }
-  $('#btn-model-settings').onclick = () => open('model')
-  $('#btn-diagram-settings').onclick = () => open('diagram')
+  $('#settings-reading').onclick = () => open(openReadingSettings)
+  $('#btn-model-settings').onclick = () => open(() => openServiceSettings('model'))
+  $('#btn-diagram-settings').onclick = () => open(() => openServiceSettings('diagram'))
+}
+
+function setupToolbarNavigation() {
+  const toolbar = $('#toolbar')
+  const buttons = [...toolbar.querySelectorAll('button')]
+  const setTabStop = (current: HTMLButtonElement) => {
+    for (const button of buttons) button.tabIndex = button === current ? 0 : -1
+  }
+  setTabStop(buttons[0])
+  toolbar.addEventListener('focusin', event => {
+    if (event.target instanceof HTMLButtonElement) setTabStop(event.target)
+  })
+  toolbar.addEventListener('keydown', event => {
+    if (!(event.target instanceof HTMLButtonElement) || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+    const enabled = buttons.filter(button => !button.disabled && button.getClientRects().length)
+    let index = enabled.indexOf(event.target)
+    if (index === -1) return
+    switch (event.key) {
+      case 'ArrowLeft': index = (index - 1 + enabled.length) % enabled.length; break
+      case 'ArrowRight': index = (index + 1) % enabled.length; break
+      case 'Home': index = 0; break
+      case 'End': index = enabled.length - 1; break
+      default: return
+    }
+    event.preventDefault()
+    enabled[index].focus()
+  })
 }
 
 function setupActions() {
-  for (const id of ['library-switch', 'empty-switch-library', 'home-switch-library']) $('#'+id).addEventListener('click', () => openLibraries(openLibrary, openFolderAction))
+  setupToolbarNavigation()
+  setupLayoutMenu(applyWorkspaceMode, () => openLayouts(applyWorkspaceMode))
+  $('#btn-toggle-backlink').onclick = () => togglePane('backlink')
+  $('#right-rail-collapse').onclick = () => showRightRail(false)
+  $('#right-rail-expand').onclick = () => showRightRail(true)
+  for (const id of ['library-switch', 'empty-switch-library', 'home-switch-library']) $('#'+id).addEventListener('click', showRecentLibraries)
   $('#btn-ai-reader').addEventListener('click', () => openSelectionAction('explain'))
   setupAppSettings()
   $('#btn-reading-settings').addEventListener('click', openReadingSettings)
@@ -1228,16 +1298,20 @@ function setupActions() {
   })
 }
 
+function updateSaveStatus(dirty: boolean) {
+  saveStateEl.textContent = dirty ? '● 未保存' : '已保存'
+  saveStateEl.classList.toggle('dirty', dirty)
+  saveStateEl.classList.remove('failed')
+  $('#save-retry').hidden = true
+}
+
 function setupEditorCallbacks() {
   editor.onDirtyChange = (d) => {
     const current = editor.currentPath
     const tab = current ? tabs.get(tabs.indexOf(current)) : null
     if (tab) tab.dirty = d
     renderTabs()
-    saveStateEl.textContent = d ? '● 未保存' : '已保存'
-    saveStateEl.classList.toggle('dirty', d)
-    saveStateEl.classList.remove('failed')
-    $('#save-retry').hidden = true
+    updateSaveStatus(d)
     const name = runtime.currentFile?.split('/').pop() ?? ''
     document.title = `${d ? '● ' : ''}${name} — 墨页 · Inkleaf`
     void window.mdr.setWindowEdited(d && !!runtime.currentFile)
@@ -1250,8 +1324,9 @@ function setupEditorCallbacks() {
     $('#save-retry').hidden = false
     renderTabs()
   }
-  editor.onStatsChange = (s) => {
-    $('#editor-stats').textContent = s
+  editor.onStatsChange = (count, position) => {
+    $('#character-count').textContent = count
+    $('#cursor-position').textContent = position ?? ''
   }
   editor.onDocChanged = () => {
     if (renderTimer) clearTimeout(renderTimer)
@@ -1266,17 +1341,35 @@ function setupEditorCallbacks() {
 }
 
 function setupPreviewScroll() {
-  const observer = new ResizeObserver(() => outline.updateActiveHeading())
+  const progress = $('#reading-progress')
+  const meter = progress.querySelector('progress')!
+  const percent = progress.querySelector('span')!
+  const update = () => {
+    outline.updateActiveHeading()
+    const range = previewScroll.scrollHeight - previewScroll.clientHeight
+    progress.hidden = !runtime.currentFile || !previewScroll.clientHeight || range <= 1
+    if (progress.hidden) return
+    const value = Math.max(0, Math.min(100, Math.round(previewScroll.scrollTop / range * 100)))
+    if (meter.value !== value) {
+      meter.value = value
+      percent.textContent = value + '%'
+    }
+  }
+  const observer = new ResizeObserver(update)
   observer.observe(previewScroll)
   observer.observe(preview)
+  onPreviewRendered(update)
   previewScroll.addEventListener(
     'scroll',
     () => {
-      outline.updateActiveHeading()
-      if (runtime.currentFile) {
+      update()
+      const path = runtime.currentFile
+      if (path && previewScroll.clientHeight) {
         if (scrollSaveTimer) clearTimeout(scrollSaveTimer)
+        const top = previewScroll.scrollTop
         scrollSaveTimer = window.setTimeout(() => {
-          getState().scrollByPath[runtime.currentFile!] = previewScroll.scrollTop
+          if (path !== runtime.currentFile) return
+          getState().scrollByPath[path] = top
           saveState()
         }, 400)
       }
@@ -1378,8 +1471,8 @@ async function boot() {
   })
   applyTheme()
   applyFontScale(getState().fontScale)
-  editor.mount(editorHost, currentTheme() === 'dark')
-  onThemeChange((t) => editor.setDarkTheme(t === 'dark'))
+  editor.mount(editorHost, isDark())
+  onThemeChange(() => editor.setDarkTheme(isDark()))
 
   setupActions()
   registerBuiltinCommands()
@@ -1461,7 +1554,7 @@ async function boot() {
   attachEditorResizer()
   window.addEventListener('resize', applyLayout)
 
-  positionSearchPanes = setupSync(editor, previewScroll, () => {
+  positionPanes = setupSync(editor, previewScroll, () => {
     const c = getState().collapsed
     return !c.editor && !c.preview
   })
@@ -1525,6 +1618,7 @@ async function boot() {
     s.scrollByPath = scroll
     saveState()
     if (s.sidebarTab === 'recent') renderRecent()
+    renderHome()
   }
   tree.onDeleted = async (path) => {
     await removeDeletedDocuments(path, true)
@@ -1532,6 +1626,7 @@ async function boot() {
     s.recent = s.recent.filter((p) => p !== path && !p.startsWith(path + '/'))
     saveState()
     if (s.sidebarTab === 'recent') renderRecent()
+    renderHome()
   }
 
   const filterInput = $('#tree-filter-input') as HTMLInputElement

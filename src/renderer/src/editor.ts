@@ -137,7 +137,7 @@ export class EditorPane {
   private loading = false
   onDirtyChange: ((dirty: boolean) => void) | null = null
   onDocChanged: (() => void) | null = null
-  onStatsChange: ((stats: string) => void) | null = null
+  onStatsChange: ((count: string, position?: string) => void) | null = null
   onSaveError: ((error: unknown) => void) | null = null
 
   /** 文档名缓存供给（[[ 补全用），由总装注入 */
@@ -420,7 +420,7 @@ export class EditorPane {
     const sel = v.state.selection.main
     const line = v.state.doc.lineAt(sel.head)
     const chars = v.state.doc.toString().replace(/\s/g, '').length
-    this.onStatsChange?.(`${chars} 字 · ${line.number}:${sel.head - line.from + 1}`)
+    this.onStatsChange?.(`${chars} 字`, ` · 第 ${line.number} 行，第 ${sel.head - line.from + 1} 列`)
   }
 
   private cancelSave() {

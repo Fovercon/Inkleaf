@@ -1,13 +1,19 @@
-export type ThemePref = 'auto' | 'light' | 'sepia' | 'green' | 'dark'
+import { isThemePreference, type ThemePref } from '../../shared/themes'
+export type { ThemePref } from '../../shared/themes'
+export type ReadingFont = 'theme' | 'serif' | 'sans'
 /** 面板键：内置四面板 + 注册表面板（如 backlink）动态扩展 */
 export type PaneKey = 'sidebar' | 'editor' | 'preview' | 'outline' | (string & {})
+export type LayoutMode = 'immersive' | 'reading' | 'writing' | 'custom'
+export type PaneLayout = Pick<UiState, 'collapsed' | 'widths' | 'focusMode' | 'typewriter'>
 
 export interface UiState {
   theme: ThemePref
-  /** preview/editor base font multiplier */
   readingWidth: number
   readingFit: boolean
   readingPadding: number
+  readingFont: ReadingFont
+  readingLineHeight: number
+  /** preview/editor base font multiplier */
   fontScale: number
   /** dim everything except the active block */
   focusMode: boolean
@@ -17,6 +23,8 @@ export interface UiState {
   collapsed: Record<string, boolean>
   /** 面板宽度（键为面板 id） */
   widths: Record<string, number>
+  layoutMode: LayoutMode
+  layoutMemory: Partial<Record<LayoutMode, PaneLayout>>
   expandedDirs: string[]
   recent: string[]
   scrollByPath: Record<string, number>
@@ -26,16 +34,24 @@ export interface UiState {
 
 const KEY = 'mdr.ui.v1'
 
-const DEFAULTS: UiState = {
-  theme: 'auto',
+export const readingDefaults = {
   readingWidth: 1000,
   readingFit: false,
   readingPadding: 24,
+  readingFont: 'theme',
+  readingLineHeight: 1.9,
+} as const
+
+const DEFAULTS: UiState = {
+  theme: 'auto',
+  ...readingDefaults,
   fontScale: 1,
   focusMode: false,
   typewriter: false,
   collapsed: { sidebar: false, editor: false, preview: false, outline: false },
   widths: { sidebar: 224, editor: 400, outline: 184 },
+  layoutMode: 'custom',
+  layoutMemory: {},
   expandedDirs: [],
   recent: [],
   scrollByPath: {},
@@ -51,17 +67,24 @@ function load(): UiState {
     return {
       ...DEFAULTS,
       ...p,
+      theme: isThemePreference(p.theme) ? p.theme : DEFAULTS.theme,
       collapsed: { ...DEFAULTS.collapsed, ...(p.collapsed ?? {}) },
       widths: { ...DEFAULTS.widths, ...(p.widths ?? {}) },
-      expandedDirs: p.expandedDirs ?? [],
-      recent: p.recent ?? [],
-      scrollByPath: p.scrollByPath ?? {},
+      layoutMode: p.layoutMode === 'reading' || p.layoutMode === 'writing' || p.layoutMode === 'immersive' ? p.layoutMode : 'custom',
+      layoutMemory: p.layoutMemory && typeof p.layoutMemory === 'object' && !Array.isArray(p.layoutMemory) ? p.layoutMemory : {},
+      expandedDirs: Array.isArray(p.expandedDirs) ? p.expandedDirs.filter(path => typeof path === 'string') : [],
+      recent: Array.isArray(p.recent) ? p.recent.filter(path => typeof path === 'string' && path.startsWith('/')).slice(0, 10) : [],
+      scrollByPath: Object.fromEntries(Object.entries(p.scrollByPath ?? {}).filter(([, top]) => Number.isFinite(top) && top >= 0)),
       foldedHeadingsByPath: Object.fromEntries(Object.entries(p.foldedHeadingsByPath ?? {}).filter(([, ids]) => Array.isArray(ids) && ids.every(id => typeof id === 'string'))),
       sidebarTab: p.sidebarTab === 'recent' || p.sidebarTab === 'tags' ? p.sidebarTab : 'files',
       fontScale: typeof p.fontScale === 'number' ? Math.min(1.6, Math.max(0.8, p.fontScale)) : 1,
-      readingWidth: Number.isFinite(p.readingWidth) ? Math.round(Math.min(1600, Math.max(640, p.readingWidth!)) / 20) * 20 : 1000,
+      readingWidth: Number.isFinite(p.readingWidth) ? Math.round(Math.min(1600, Math.max(640, p.readingWidth!)) / 20) * 20 : DEFAULTS.readingWidth,
       readingFit: p.readingFit === true,
-      readingPadding: Number.isFinite(p.readingPadding) ? Math.round(Math.min(64, Math.max(12, p.readingPadding!)) / 2) * 2 : 24,
+      readingPadding: Number.isFinite(p.readingPadding) ? Math.round(Math.min(64, Math.max(12, p.readingPadding!)) / 2) * 2 : DEFAULTS.readingPadding,
+      readingFont: p.readingFont === 'sans' || p.readingFont === 'serif' ? p.readingFont : DEFAULTS.readingFont,
+      readingLineHeight: Number.isFinite(p.readingLineHeight)
+        ? Math.round(Math.min(2.4, Math.max(1.4, p.readingLineHeight!)) * 10) / 10
+        : DEFAULTS.readingLineHeight,
       focusMode: p.focusMode === true,
       typewriter: p.typewriter === true,
     }

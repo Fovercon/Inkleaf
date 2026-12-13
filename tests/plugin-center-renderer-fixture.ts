@@ -12,6 +12,15 @@ const wait = async (condition: () => boolean, message: string) => {
   throw new Error(message)
 }
 const card = (id: string) => document.querySelector<HTMLElement>(`.pc-card[data-id="${id}"]`)!
+const inspector = () => document.getElementById('pc-detail')!
+const select = async (id: string) => {
+  await click('[data-action="details"]', card(id))
+  assert(inspector().dataset.id === id, 'Wrong plugin selected: ' + id)
+}
+const manage = async (id: string, selector: string) => {
+  if (inspector().dataset.id !== id) await select(id)
+  await click(selector, inspector())
+}
 const state = (id: string) => pluginSnapshot().find(p => p.id === id)?.state
 const status = () => document.getElementById('pc-status')!
 const idle = () => wait(() => document.getElementById('pc-list')?.getAttribute('aria-busy') === 'false', 'Operation did not settle')
@@ -31,6 +40,7 @@ let catalogResult: any = { ok: true, id: 'inkleaf.reading-time' }
 let localResult: any = { ok: false, canceled: true }
 let starts = 0, disposed = 0, failure = true, installCount = 0, scanFailure = false, trashFailure = true, confirm = true
 let gate: Promise<void> | undefined
+let catalogGate: Promise<void> | undefined
 let installResult: any = { ok: false, canceled: true }
 window.__sandbox = (url, _permissions, register) => {
   const id = new URL(url).host
@@ -47,7 +57,7 @@ window.__sandbox = (url, _permissions, register) => {
   }
 }
 window.mdr = {
-  pluginsCatalog: async () => ({ entries: available, source: 'bundled' }),
+  pluginsCatalog: async () => { await catalogGate; return { entries: available, source: 'bundled' } },
   pluginsCheckUpdates: async () => ({ entries: available, warning: catalogWarning, source: 'online', checkedAt: new Date().toISOString() }),
   pluginsInstallCatalog: async (id: string, version: string) => {
     if (!catalogResult.ok) return catalogResult
@@ -88,55 +98,71 @@ window.pluginCenterTest = (async () => {
     const trigger = document.getElementById('btn-plugins')!
     trigger.focus(); trigger.click(); await idle()
     const close = document.querySelector<HTMLButtonElement>('.pc-close')!
-    assert(document.activeElement === close, 'Initial dialog focus missing')
+    assert(document.activeElement?.id === 'pc-search', 'Opening the directory should focus search')
+    close.focus()
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true }))
     assert(document.activeElement?.id === 'pc-refresh', 'Shift+Tab escaped the dialog')
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
     assert(document.activeElement === close, 'Tab escaped the dialog')
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
     assert(document.activeElement === trigger && !document.getElementById('pc-overlay')!.classList.contains('visible'), 'Escape failed to restore focus')
-    trigger.click(); await idle()
+    let release!: () => void
+    catalogGate = new Promise(resolve => { release = resolve })
+    trigger.click()
+    document.getElementById('pc-category')!.focus()
+    release(); await idle()
+    assert(document.activeElement?.id === 'pc-category', 'Catalog arrival stole focus')
+  })
+  await check('keyboard navigation updates the inspector, active row and focus', async () => {
+    const first = card('bundled.callout').querySelector<HTMLButtonElement>('.pc-row')!
+    first.focus()
+    first.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))
+    assert(inspector().dataset.id === 'demo', 'ArrowDown did not select the next plugin')
+    assert(document.activeElement === card('demo').querySelector('.pc-row[aria-current="true"]'), 'Selection and focus diverged')
+    assert(document.querySelectorAll('.pc-row[tabindex="0"]').length === 1, 'List has multiple tab stops')
+    assert(!inspector().textContent!.includes('随墨页更新'), 'External plugin described as built-in')
   })
   await check('registered enable, pending lock, failure and retry work through real buttons', async () => {
     let release!: () => void
     gate = new Promise(resolve => { release = resolve })
-    const button = card('demo').querySelector<HTMLButtonElement>('[data-action="toggle"]')!
+    await select('demo')
+    const button = inspector().querySelector<HTMLButtonElement>('[data-action="toggle"]')!
     button.focus(); button.click(); button.click()
     await wait(() => state('demo') === 'activating', 'Registered plugin did not activate')
     assert(document.getElementById('pc-list')!.getAttribute('aria-busy') === 'true', 'Missing pending state')
-    assert(card('demo').querySelector<HTMLButtonElement>('[data-action="toggle"]')!.disabled, 'Double activation was allowed')
+    assert(inspector().querySelector<HTMLButtonElement>('[data-action="toggle"]')!.disabled, 'Double activation was allowed')
     assert((document.getElementById('pc-install') as HTMLButtonElement).disabled, 'Concurrent install was allowed')
     release(); await idle()
     assert(starts === 1 && state('demo') === 'error', 'Failed activation did not finish once')
-    assert(card('demo').querySelector('.pc-error')?.textContent?.includes('模拟入口'), 'Plugin error was hidden')
-    assert(card('demo').querySelector<HTMLButtonElement>('.pc-cmd')!.disabled, 'Failed plugin command remains available')
-    assert(card('demo').querySelector('[data-action="toggle"]')?.textContent === '重试启用', 'Retry affordance missing')
+    assert(inspector().querySelector('.pc-error')?.textContent?.includes('模拟入口'), 'Plugin error was hidden')
+    assert(inspector().querySelector<HTMLButtonElement>('.pc-cmd')!.disabled, 'Failed plugin command remains available')
+    assert(inspector().querySelector('[data-action="toggle"]')?.textContent === '重试启用', 'Retry affordance missing')
     failure = false
-    await click('[data-action="toggle"]', card('demo'))
+    await manage('demo', '[data-action="toggle"]')
     assert(state('demo') === 'active' && starts === 2, 'Retry did not start one fresh instance')
-    assert(!card('demo').querySelector('.pc-error'), 'Retry retained stale error')
+    assert(!inspector().querySelector('.pc-error'), 'Retry retained stale error')
     assert((document.activeElement as HTMLElement).dataset.action === 'toggle', 'Rerender lost action focus')
   })
   await check('reload preserves disabled state and replaces an active instance', async () => {
-    await click('[data-action="toggle"]', card('demo'))
-    assert(card('demo').querySelector<HTMLButtonElement>('.pc-cmd')!.disabled, 'Disabled command remains available')
-    await click('[data-action="reload"]', card('demo'))
+    await manage('demo', '[data-action="toggle"]')
+    assert(inspector().querySelector<HTMLButtonElement>('.pc-cmd')!.disabled, 'Disabled command remains available')
+    await manage('demo', '[data-action="reload"]')
     assert(state('demo') === 'disabled' && starts === 2, 'Reload re-enabled a disabled plugin')
-    await click('[data-action="toggle"]', card('demo'))
+    await manage('demo', '[data-action="toggle"]')
     const before = disposed
-    await click('[data-action="reload"]', card('demo'))
+    await manage('demo', '[data-action="reload"]')
     assert(state('demo') === 'active' && disposed === before + 1, 'Reload did not replace active sandbox')
   })
   await check('cancelled or failed uninstall leaves the active plugin usable', async () => {
     confirm = false
-    await click('[data-action="uninstall"]', card('demo'))
+    await manage('demo', '[data-action="uninstall"]')
     assert(state('demo') === 'active' && status().textContent?.includes('已取消'), 'Cancel changed plugin state')
     confirm = true
-    await click('[data-action="uninstall"]', card('demo'))
+    await manage('demo', '[data-action="uninstall"]')
     assert(state('demo') === 'active' && status().classList.contains('error'), 'Failed uninstall silently disabled the plugin')
-    assert(!card('demo').querySelector<HTMLButtonElement>('.pc-cmd')!.disabled, 'Failed uninstall removed the command')
+    assert(!inspector().querySelector<HTMLButtonElement>('.pc-cmd')!.disabled, 'Failed uninstall removed the command')
     trashFailure = false
-    await click('[data-action="uninstall"]', card('demo'))
+    await manage('demo', '[data-action="uninstall"]')
     assert(!card('demo') && !state('demo'), 'Successful uninstall left a stale card')
   })
   await check('install cancellation, errors and success are distinguished', async () => {
@@ -168,7 +194,8 @@ window.pluginCenterTest = (async () => {
     assert(document.querySelectorAll('.pc-card').length === 1 && card('inkleaf.reading-time'), 'Search did not filter')
     input.value = 'missing-plugin'; input.dispatchEvent(new Event('input'))
     assert(document.querySelector('.pc-empty')?.textContent?.includes('没有匹配'), 'Search empty state missing')
-    input.value = ''; input.dispatchEvent(new Event('input'))
+    await click('#pc-list .pc-empty button')
+    assert(input.value === '' && document.activeElement === input && document.querySelectorAll('.pc-row').length === 3, 'Clearing filters did not restore the results and search focus')
     const category = document.getElementById('pc-category') as HTMLSelectElement
     category.value = '排版'; category.dispatchEvent(new Event('change'))
     assert(document.querySelectorAll('.pc-card').length === 1 && card('bundled.callout'), 'Category filter did not apply')
@@ -212,13 +239,13 @@ window.pluginCenterTest = (async () => {
   })
   await check('discovery installs without enabling and displays cancelled or failed installations', async () => {
     catalogResult = { ok: false, canceled: true }
-    await click('[data-action="catalog"]', card('inkleaf.reading-time'))
+    await manage('inkleaf.reading-time', '#pc-upgrade')
     assert(status().textContent?.includes('已取消') && !state('inkleaf.reading-time'), 'Cancelled catalog install changed state')
     catalogResult = { ok: false, error: '模拟校验失败' }
-    await click('[data-action="catalog"]', card('inkleaf.reading-time'))
+    await manage('inkleaf.reading-time', '#pc-upgrade')
     assert(status().textContent?.includes('模拟校验失败'), 'Catalog error hidden')
     catalogResult = { ok: true }
-    await click('[data-action="catalog"]', card('inkleaf.reading-time'))
+    await manage('inkleaf.reading-time', '#pc-upgrade')
     assert(state('inkleaf.reading-time') === 'registered', 'Catalog install enabled without explicit choice')
   })
   await check('update filtering, disabled and active lifecycle preservation, and offline fallback', async () => {
@@ -227,15 +254,15 @@ window.pluginCenterTest = (async () => {
     await click('#pc-check-updates')
     await click('[data-view="updates"]')
     assert(card('reader') && document.querySelectorAll('.pc-card').length === 2, 'Update tab must include outdated bundled plugin and external plugin')
-    await click('[data-action="toggle"]', card('reader'))
+    await manage('reader', '[data-action="toggle"]')
     assert(state('reader') === 'active', 'Reader not enabled')
-    await click('[data-action="toggle"]', card('reader'))
+    await manage('reader', '[data-action="toggle"]')
     await click('[data-action="details"]', card('reader'))
     await click('#pc-upgrade')
     assert(state('reader') === 'disabled' && pluginSnapshot().find(p => p.id === 'reader')!.version === '1.1.0', 'Update did not preserve disabled preference')
     available = available.map(p => p.id === 'reader' ? { ...p, version: '1.2.0' } : p)
     await click('#pc-check-updates')
-    await click('[data-action="toggle"]', card('reader'))
+    await manage('reader', '[data-action="toggle"]')
     await click('[data-action="details"]', card('reader'))
     const before = starts
     await click('#pc-upgrade')
@@ -253,10 +280,10 @@ window.pluginCenterTest = (async () => {
     await click('#pc-local-update')
     assert(status().textContent?.includes('版本必须更高') && state('reader') === 'active', 'Local update failure lost the plugin')
     // Leave the original final preference check expecting a single enable click.
-    await click('[data-action="toggle"]', card('reader'))
+    await manage('reader', '[data-action="toggle"]')
   })
-  await click('[data-action="toggle"]', card('reader'))
-  await click('[data-action="toggle"]', card('bundled.callout'))
+  await manage('reader', '[data-action="toggle"]')
+  await manage('bundled.callout', '[data-action="toggle"]')
   sessionStorage.setItem('restart', 'true')
   return { passed: true, checks }
 })().catch(error => ({ passed: false, checks, error: String(error), stack: error.stack }))

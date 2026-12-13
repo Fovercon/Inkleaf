@@ -35,26 +35,34 @@ export function setupSync(editor: EditorPane, previewScroller: HTMLElement, isEn
     unlock()
   })
 
+  const scrollEditorToPreview = () => {
+    const threshold = previewScroller.getBoundingClientRect().top + 24
+    let line = 1
+    previewScroller.querySelectorAll<HTMLElement>('[data-source-line]').forEach((el) => {
+      if (el.getBoundingClientRect().top <= threshold) {
+        line = Math.max(line, Number(el.dataset.sourceLine))
+      }
+    })
+    if (line > 1) editor.scrollToLine(line)
+  }
+
   previewScroller.addEventListener(
     'scroll',
     () => {
       if (syncing || !isEnabled()) return
       syncing = true
-      const threshold = previewScroller.getBoundingClientRect().top + 24
-      let line = 1
-      previewScroller.querySelectorAll<HTMLElement>('[data-source-line]').forEach((el) => {
-        if (el.getBoundingClientRect().top <= threshold) {
-          line = Math.max(line, Number(el.dataset.sourceLine))
-        }
-      })
-      if (line > 1) editor.scrollToLine(line)
+      scrollEditorToPreview()
       unlock()
     },
     { passive: true },
   )
-  // A search result positions both panes more precisely than the block-based scroll sync.
-  return (position: () => void) => {
+  // Do not let the editor's initial scroll override a restored reading position.
+  // Searches already position both panes more precisely than the block map.
+  return (position: () => void, followPreview = false) => {
     syncing = true
-    try { position() } finally { unlock() }
+    try {
+      position()
+      if (followPreview && isEnabled() && previewScroller.scrollTop > 0) scrollEditorToPreview()
+    } finally { unlock() }
   }
 }

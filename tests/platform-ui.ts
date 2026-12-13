@@ -102,7 +102,7 @@ window.platformUiTest = (async () => {
   await tick()
   assert(counts.download === 1, 'AppImage duplicate download is guarded')
   emit({ ...state, progress: 42 })
-  assert(query<HTMLProgressElement>('progress').value === 42, 'AppImage progress is rendered')
+  assert(query<HTMLProgressElement>('.ink-update-progress progress').value === 42, 'AppImage progress is rendered')
   action('后台下载').click()
   assert(query('.ink-update-overlay').hidden && counts.cancel === 0, 'Closing keeps AppImage download running')
   assert(document.activeElement === editor, 'Close returns editing focus')
