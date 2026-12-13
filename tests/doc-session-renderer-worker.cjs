@@ -17,7 +17,11 @@ ipcMain.handle('doc-regression:setSession', (event, session) => { contextFor(eve
 ipcMain.handle('doc-regression:files', async event => {
   const context = contextFor(event)
   const wait = context.pauseFileList
-  if (wait) { context.pauseFileList = null; await wait }
+  if (wait) {
+    context.pauseFileList = null
+    await wait
+    context.deferredFileListReturned = true
+  }
   return [...context.files.keys()]
 })
 ipcMain.handle('doc-regression:tree', event => {
@@ -86,12 +90,13 @@ const idle = window => run(window, 'window.__docRegression.waitIdle()')
 const open = (window, path, newTab = false) => run(window, 'window.__docRegression.openFile(' + JSON.stringify(path) + ', {newTab:' + newTab + '})')
 const type = (window, text) => run(window, 'window.__docRegression.editor.typeText(' + JSON.stringify(text) + ')')
 const delay = (window, milliseconds = 350) => run(window, 'new Promise(resolve => setTimeout(resolve, ' + milliseconds + '))')
-async function until(predicate) {
-  for (let attempt = 0; attempt < 100; attempt++) {
-    if (predicate()) return
+async function until(predicate, description = 'an IPC boundary', timeout = 1000) {
+  const deadline = Date.now() + timeout
+  do {
+    if (await predicate()) return
     await new Promise(resolve => setTimeout(resolve, 10))
-  }
-  throw Error('Timed out waiting for an IPC boundary')
+  } while (Date.now() < deadline)
+  throw Error('Timed out waiting for ' + description)
 }
 async function scenario(name, session, exercise, customFiles = []) {
   const window = new BrowserWindow({
@@ -322,23 +327,31 @@ app.whenReady().then(async () => {
     assert.deepEqual(state.paths,[A,B]); assert.equal(state.currentFile,null); assert.equal(state.libraryEmpty,true)
   })
   await scenario('quick-switch-empty-query-cannot-reopen-old-result', {libraryRoot:ROOT,lastFile:A}, async (window, context) => {
+    const enterQuery = value => run(window, `(() => {const i=document.querySelector('.palette-input'); i.value=${JSON.stringify(value)}; i.dispatchEvent(new Event('input'))})()`)
+    const waitForPalette = (condition, description) => until(() => run(window, condition), description, 5000)
+    const waitForName = name => waitForPalette(
+      `document.querySelector('.pal-row.active .pal-name')?.textContent === ${JSON.stringify(name)}`,
+      'the selected file ' + name,
+    )
     window.webContents.send('doc-regression:menu','quick-switch')
-    await run(window,`(async()=>{
-      const field=document.querySelector('.palette-input')
-      const search=async q=>{field.value=q;field.dispatchEvent(new Event('input'));await new Promise(r=>setTimeout(r,220))}
-      await search('B.md'); if (!document.querySelector('.pal-row')) throw Error('Expected B.md')
-      await search('doesnotexist'); if (!document.querySelector('.palette-empty')) throw Error('Expected no results')
-      field.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}))
-    })()`)
+    await waitForPalette("!!document.querySelector('.palette-input')", 'the quick switcher to open')
+    await enterQuery('B.md')
+    await waitForName('B.md')
+    await enterQuery('doesnotexist')
+    await waitForPalette("document.querySelector('.palette-empty')?.textContent === '没有匹配的文件'", 'the no-match message')
+    await run(window, `document.querySelector('.palette-input').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}))`)
     await idle(window); assert.equal((await snapshot(window)).currentFile,A)
     assert.equal(await run(window,"!!document.querySelector('.palette-overlay')"),true)
-    const enterQuery = value => run(window, `(() => {const i=document.querySelector('.palette-input'); i.value=${JSON.stringify(value)}; i.dispatchEvent(new Event('input'))})()`)
     let release
     context.pauseFileList = new Promise(resolve => { release = resolve })
     await enterQuery('B.md')
-    await until(() => context.pauseFileList === null)
-    await enterQuery('A.md'); await delay(window)
-    release(); await delay(window, 50)
+    await until(() => context.pauseFileList === null, 'the deferred B.md request to start', 5000)
+    await enterQuery('A.md')
+    await waitForName('A.md')
+    release()
+    await until(() => context.deferredFileListReturned, 'the deferred B.md response', 5000)
+    // Round-trip through the same IPC handler after the stale response was sent.
+    await run(window, 'window.mdr.listFiles().then(() => undefined)')
     assert.equal(await run(window, "document.querySelector('.pal-name').textContent"), 'A.md')
   })
   await scenario('restore-actual-active-document', { libraryRoot: ROOT, lastFile: B, tabs: [A, B], activeIndex: 1 }, async (window, context) => {

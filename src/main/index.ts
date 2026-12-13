@@ -11,6 +11,7 @@ import { initializeUpdater } from './updater'
 import { markdownFromArguments } from './openPath'
 import { appImageTarget } from './linuxAppImage'
 import { guardDocumentWindow, reloadDocumentWindow } from './documentWindow'
+import { themes } from '../shared/themes'
 
 protocol.registerSchemesAsPrivileged([
   { scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true } },
@@ -245,9 +246,19 @@ async function createWindow() {
         const img = await win.webContents.capturePage()
         fs.writeFileSync(path.join(dir, `round${round}.png`), img.toPNG())
         win.webContents.send('menu', 'close-library')
-        await new Promise((r) => setTimeout(r, 500))
-        const welcomeOk = await win.webContents.executeJavaScript(`getComputedStyle(document.getElementById('empty-state')).display === 'flex'`)
-        if (!welcomeOk) throw new Error('Welcome screen did not appear after closing the library')
+        const welcome = await win.webContents.executeJavaScript(`(async () => {
+          const panel = document.getElementById('empty-state');
+          const deadline = performance.now() + 10000;
+          while (getComputedStyle(panel).display !== 'flex' && performance.now() < deadline) {
+            await new Promise(resolve => setTimeout(resolve, 50));
+          }
+          return {
+            display: getComputedStyle(panel).display,
+            file: document.getElementById('file-title')?.textContent,
+            dialog: document.querySelector('dialog[open] h2')?.textContent
+          };
+        })()`)
+        if (welcome.display !== 'flex') throw new Error(`Welcome screen did not appear after closing the library: ${JSON.stringify(welcome)}`)
         fs.writeFileSync(path.join(dir, `round${round}-welcome.png`), (await win.webContents.capturePage()).toPNG())
         win.setSize(780, 540)
         await new Promise((r) => setTimeout(r, 500))
@@ -822,22 +833,24 @@ async function createWindow() {
               const findCard = (id) => [...document.querySelectorAll('.pc-card')].find(c => c.dataset.id === id);
               const cards = [...document.querySelectorAll('.pc-card')];
               const callout = findCard('bundled.callout');
-              const hello = findCard('hello-inkleaf');
+              const detail = document.getElementById('pc-detail');
               const stateOf = (c) => c?.querySelector('.pc-state')?.textContent ?? '';
               let toggled = false, reenabled = false, calloutGone = false, calloutBack = false;
               if (callout) {
-                callout.querySelector('[data-action="toggle"]')?.click();
+                callout.querySelector('[data-action="details"]')?.click();
+                detail?.querySelector('[data-action="toggle"]')?.click();
                 await new Promise(r => setTimeout(r, 300));
                 toggled = stateOf(findCard('bundled.callout')).includes('已停用');
                 await new Promise(r => setTimeout(r, 900));
                 calloutGone = document.querySelectorAll('#preview blockquote.md-callout').length === 0;
-                findCard('bundled.callout')?.querySelector('[data-action="toggle"]')?.click();
+                detail?.querySelector('[data-action="toggle"]')?.click();
                 await new Promise(r => setTimeout(r, 500));
                 reenabled = stateOf(findCard('bundled.callout')).includes('运行中');
                 await new Promise(r => setTimeout(r, 900));
                 calloutBack = document.querySelectorAll('#preview blockquote.md-callout').length >= 1;
               }
-              const hasCommand = !!hello?.querySelector('.pc-cmd');
+              findCard('hello-inkleaf')?.querySelector('[data-action="details"]')?.click();
+              const hasCommand = detail?.dataset.id === 'hello-inkleaf' && !!detail.querySelector('.pc-cmd');
               overlay?.querySelector('.pc-close')?.click();
               await new Promise(r => setTimeout(r, 250));
               const closed = !overlay?.classList.contains('visible');
@@ -1147,11 +1160,7 @@ function buildMenu() {
         { label: '切换大纲', accelerator: 'CmdOrCtrl+3', click: () => send('toggle-outline') },
         { label: '切换反向链接', accelerator: 'CmdOrCtrl+4', click: () => send('toggle-backlink') },
         { type: 'separator' },
-        { label: '暖白纸面', click: () => send('theme-light') },
-        { label: '羊皮纸', click: () => send('theme-sepia') },
-        { label: '护眼绿', click: () => send('theme-green') },
-        { label: '深色主题', click: () => send('theme-dark') },
-        { label: '跟随系统', click: () => send('theme-auto') },
+        { label: '界面主题', submenu: themes.map(({ id, label }) => ({ label, click: () => send('theme-' + id) })) },
         { type: 'separator' },
         { label: '放大字号', accelerator: 'CmdOrCtrl+=', click: () => send('zoom-in') },
         { label: '缩小字号', accelerator: 'CmdOrCtrl+-', click: () => send('zoom-out') },

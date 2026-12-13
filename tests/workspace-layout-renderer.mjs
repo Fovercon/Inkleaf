@@ -9,7 +9,7 @@ const root=process.cwd(), temp=await mkdtemp(path.join(tmpdir(),'inkleaf-layout-
 try {
  await symlink(path.join(root,'node_modules'),path.join(temp,'node_modules'),'dir')
  const hooks=`\nimport {registerPostProcessor,removePostProcessor} from './pipeline';
- Object.assign(window,{__layout:{runtime,editor,getState,saveState,applyLayout,openFile,renderPreview,preview,previewScroll,outlineNav,setTheme,toggleFocusMode,registerPostProcessor,removePostProcessor,onPreviewRendered}});`
+ Object.assign(window,{__layout:{sessionIdle:()=>sessionSave,runtime,editor,getState,saveState,applyLayout,openFile,renderPreview,preview,previewScroll,outlineNav,setTheme,toggleFocusMode,registerPostProcessor,removePostProcessor,onPreviewRendered}});`
  await build({stdin:{contents:await readFile('src/renderer/src/main.ts','utf8')+hooks,resolveDir:path.join(root,'src/renderer/src'),loader:'ts'},bundle:true,platform:'browser',format:'esm',splitting:true,outdir:temp,entryNames:'renderer',loader:{'.woff2':'file','.woff':'file','.ttf':'file'},logLevel:'silent'})
  await build({entryPoints:{host:'src/main/ipc.ts',preload:'src/preload/index.ts'},bundle:true,platform:'node',format:'cjs',outdir:temp,outExtension:{'.js':'.cjs'},external:['electron','chokidar'],logLevel:'silent'})
  await writeFile(path.join(temp,'index.html'),await readFile('src/renderer/index.html'))
@@ -24,6 +24,14 @@ const run=s=>win.webContents.executeJavaScript(s).catch(e=>{throw Error(e.messag
 const until=async(s)=>{for(let i=0;i<300;i++){if(await run(s))return;await new Promise(r=>setTimeout(r,20))}throw Error('Timed out: '+s)}
 const measure=()=>run('(()=>{const rect=id=>document.getElementById(id).getBoundingClientRect().width;return {right:rect("right-panes"),doc:rect("doc-wrap"),preview:rect("preview-pane"),height:__layout.previewScroll.scrollHeight,backlinks:document.querySelectorAll(".backlink-item").length}})()')
 const launch=async()=>{const ready=new Promise(r=>ipcMain.once('app:renderer-ready',r));win=new BrowserWindow({width:1360,height:880,show:false,webPreferences:{preload:path.join(temp,'preload.cjs'),contextIsolation:true,sandbox:true,backgroundThrottling:false}});win.webContents.on('console-message',(_e,_l,m)=>console.log('LAYOUT_RENDERER',m));await win.loadFile(path.join(temp,'index.html'));await ready}
+// The renderer serializes session writes before sending them over IPC.
+// Flush both sides before simulating a restart, as a real window close does.
+const restart=async()=>{
+ await run('__layout.sessionIdle()')
+ await flushSessionWrites()
+ win.destroy()
+ await launch()
+}
 const finish=async c=>{
  code=c
  for(const w of BrowserWindow.getAllWindows())w.destroy()
@@ -35,11 +43,15 @@ app.whenReady().then(async()=>{
  await fs.mkdir(lib,{recursive:true});await fs.mkdir(app.getPath('userData'),{recursive:true})
  await fs.writeFile(file,'# Current A\n\n'+('A paragraph with normal content.\n\n'.repeat(180)))
  await fs.writeFile(other,'# Current B\n\nB body\n')
+ const nested=path.join(lib,'Project','Notes','Deep.md')
+ await fs.mkdir(path.dirname(nested),{recursive:true})
+ await fs.writeFile(nested,'# Deep\n\nNested note.\n')
  await fs.writeFile(path.join(app.getPath('userData'),'session.json'),JSON.stringify({libraryRoot:lib,lastFile:file}))
  registerIpc();ipcMain.handle('update:getState',()=>({status:'idle',currentVersion:'test'}));ipcMain.handle('plugins:list',()=>[])
  ipcMain.removeHandler('knowledge:relations')
  ipcMain.handle('knowledge:relations',async(_e,p)=>{
   if(mode==='delayed')await new Promise(r=>release=r)
+  if(mode==='empty')return {backlinks:[],mentions:[]}
   return {backlinks:[],mentions:Array.from({length:13},(_,i)=>({path:path.join(lib,'a-very-long-folder-name-'.repeat(14),'source-'+i+'.md'),line:1,context:'上下文'.repeat(160)+'<br>第二行\n第三行'}))}
  })
  await launch();const before=await measure();await run('__layout.previewScroll.scrollTop=500')
@@ -62,7 +74,33 @@ app.whenReady().then(async()=>{
  await run('__layout.getState().collapsed.outline=false;__layout.getState().widths.outline=999999;__layout.getState().widths.sidebar=999999;__layout.getState().widths.editor=999999;__layout.applyLayout();__layout.saveState()')
  win.setSize(780,540);await run('__layout.applyLayout()');const narrow=await measure();assert.ok(narrow.preview>=158&&narrow.doc>=240&&narrow.right<=420,JSON.stringify(narrow))
  checks.push('shared right rail stays bounded with outline hidden, narrow windows and invalid saved widths')
- await flushSessionWrites();win.destroy();await launch();await until('document.querySelectorAll(".backlink-item").length===13');assert.ok((await measure()).preview>=200)
+ await until('innerWidth <= 780')
+ function toolbarFits() {
+   const bar = document.querySelector('#toolbar')
+   return bar.scrollWidth <= bar.clientWidth && [...bar.querySelectorAll('button')].every(button => {
+     const rect = button.getBoundingClientRect()
+     return rect.left >= 0 && rect.right <= innerWidth && rect.width >= 28 && rect.height >= 28
+   })
+ }
+ assert.ok(await run('(' + toolbarFits.toString() + ')()'), 'A toolbar action is clipped at the minimum window width')
+ win.showInactive()
+ const press = async (name, code, modifiers = 0) => {
+   const event = { key: name, windowsVirtualKeyCode: code, modifiers }
+   for (const type of ['keyDown', 'keyUp']) await win.webContents.debugger.sendCommand('Input.dispatchKeyEvent', { ...event, type })
+ }
+ await run('document.querySelector("#btn-toggle-editor").focus()')
+ await press('ArrowRight', 39)
+ assert.equal(await run('document.activeElement.id'), 'btn-toggle-preview')
+ await press('End', 35)
+ assert.equal(await run('document.activeElement.id'), 'btn-updates')
+ await press('ArrowRight', 39)
+ assert.equal(await run('document.activeElement.id'), 'btn-home')
+ await press('Tab', 9)
+ assert.equal(await run('!!document.activeElement.closest("#toolbar")'), false)
+ await press('Tab', 9, 8)
+ assert.equal(await run('document.activeElement.id'), 'btn-home')
+ checks.push('all toolbar controls fit at minimum width; arrows move between actions and Tab leaves and returns')
+ await restart();await until('document.querySelectorAll(".backlink-item").length===13');assert.ok((await measure()).preview>=200)
  checks.push('session restoration cannot restore a zero-width preview')
  await run('window.__completed=[];__layout.onPreviewRendered((c,p)=>__completed.push(p));window.__gate=new Promise(r=>window.__release=r);window.__seen=false;window.__slow=async(c,ctx)=>{if(ctx.filePath.endsWith("B.md")&&!__seen){__seen=true;await __gate}};__layout.registerPostProcessor(__slow,true)')
  await run('window.__pending=__layout.openFile('+JSON.stringify(other)+');void 0')
@@ -100,8 +138,10 @@ app.whenReady().then(async()=>{
  await openOutlineFile(outlineA)
  await run('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))')
  await expectSection('overview')
+ assert.equal(await run('getComputedStyle(document.getElementById("back-top")).visibility'), 'hidden')
  await run('__layout.preview.querySelector("#detail").scrollIntoView({block:"start"})')
  await expectSection('detail')
+ await until('getComputedStyle(document.getElementById("back-top")).visibility === "visible"')
  // Repeat from the top with both panes visible so editor scroll sync is also exercised.
  await run('document.getElementById("btn-toggle-editor").click()')
  await until('!__layout.getState().collapsed.editor && !__layout.getState().collapsed.preview')
@@ -119,13 +159,113 @@ app.whenReady().then(async()=>{
  assert.equal(await run('document.querySelector('+JSON.stringify(disclosure)+').getAttribute("aria-expanded")'),'true')
  await openOutlineFile(outlineA)
  assert.equal(await run('document.querySelector('+JSON.stringify(disclosure)+').getAttribute("aria-expanded")'),'false')
- await flushSessionWrites();win.destroy();await launch()
+ await restart()
  await until('typeof __layout!=="undefined" && __layout.runtime.currentFile==='+JSON.stringify(outlineA)+' && !!document.querySelector("#outline .ol-disc")')
  assert.equal(await run('document.querySelector('+JSON.stringify(disclosure)+').getAttribute("aria-expanded")'),'false')
  checks.push('outline follows the scroller, highlights a folded ancestor and the final chapter, and remembers folds per file after restart')
 
+ // Work through the real layout popover so the toolbar, focus return, and
+ // saved preferences are exercised alongside responsive and manual changes.
+ const click = selector => run('document.querySelector('+JSON.stringify(selector)+').click()')
+ const switchLayout = async name => {
+   await click('#btn-layout-menu')
+   await until('document.querySelector("#layout-menu:popover-open")')
+   await click('#layout-menu [data-layout-mode='+name+']')
+   assert.equal(await run('document.activeElement.id'),'btn-layout-menu')
+   assert.equal(await run('__layout.getState().layoutMode'),name)
+ }
+ const visible = selector => run('!!document.querySelector('+JSON.stringify(selector)+').offsetWidth')
+ const panes = () => Promise.all(['#sidebar','#editor-pane','#preview-pane','#outline-pane','#backlink-pane'].map(visible))
+ const original = await run('__layout.getState().widths')
+ mode='empty'
+ win.showInactive()
+ await switchLayout('immersive')
+ assert.deepEqual(await panes(),[false,false,true,false,false])
+ await openOutlineFile(file)
+ await until('!document.getElementById("reading-progress").hidden')
+ await run('__layout.previewScroll.scrollTop=500')
+ await click('#btn-home')
+ await until('!__layout.runtime.currentFile && document.getElementById("reading-progress").hidden')
+ await click('#home-recent .home-recent-item')
+ await until('__layout.runtime.currentFile==='+JSON.stringify(file)+' && !document.getElementById("reading-progress").hidden')
+ assert.equal(await run('__layout.previewScroll.scrollTop'),500,'Returning via recents should restore the active tab position')
+ await run('(()=>{const s=__layout.previewScroll;s.scrollTop=(s.scrollHeight-s.clientHeight)/2})()')
+ await until('document.querySelector("#reading-progress progress").value===50')
+ await switchLayout('reading')
+ assert.deepEqual(await panes(),[true,false,true,true,false])
+ assert.ok(await run('__layout.previewScroll.scrollTop>1000'))
+ await run('__layout.previewScroll.scrollTop=__layout.previewScroll.scrollHeight')
+ await until('document.querySelector("#reading-progress progress").value===100')
+ await click('#btn-home')
+ await until('!__layout.runtime.currentFile && document.getElementById("reading-progress").hidden')
+ checks.push('progress meter tracks halfway, the final paragraph and returning home')
+ await openOutlineFile(nested)
+ assert.deepEqual(await run('[...document.querySelectorAll("#breadcrumb button")].map(b=>b.textContent)'),['Project','Notes'])
+ await click('#btn-toggle-sidebar')
+ for (const [index, folder] of [path.join(lib,'Project'),path.dirname(nested)].entries()) {
+   await run('document.querySelectorAll("#breadcrumb button")['+index+'].click()')
+   assert.equal(await run('document.querySelector(".tree-row.flash")?.dataset.path'),folder)
+ }
+ checks.push('each ancestor in the path reveals its own folder and reopens the library')
+ await click('#btn-layout-menu')
+ await click('#btn-toggle-backlink')
+ await run('document.querySelector("#layout-menu").hidePopover()')
+ await until('document.querySelector("#backlink-list.no-relations")')
+ assert.ok(await run('document.getElementById("backlink-pane").offsetHeight<=46'))
+ await click('#right-rail-collapse')
+ assert.deepEqual(await panes(),[true,false,true,false,false])
+ await click('#right-rail-expand')
+ assert.deepEqual(await panes(),[true,false,true,true,true])
+ await run('__layout.getState().widths.sidebar=242;__layout.applyLayout()')
+ await switchLayout('writing')
+ assert.deepEqual(await panes(),[false,true,true,false,false])
+ await click('#btn-toggle-outline')
+ for (const width of [760,780,900,901,1041]) {
+   win.setSize(width,650)
+   await until('innerWidth==='+width)
+   await run('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))')
+   assert.ok(await run('('+toolbarFits.toString()+')()'),'Writing toolbar clipped at '+width)
+   assert.ok((await measure()).preview>=250,'Preview squeezed at '+width)
+ }
+ win.setSize(1360,880)
+ await until('innerWidth>1080')
+ await switchLayout('reading')
+ assert.deepEqual(await panes(),[true,false,true,true,true])
+ assert.equal(await run('document.querySelector("#sidebar").offsetWidth'),242)
+ await switchLayout('custom')
+ assert.deepEqual(await run('__layout.getState().widths'),original)
+ await switchLayout('immersive')
+ await openOutlineFile(file)
+ await run('__layout.previewScroll.scrollTop=780')
+ await until('__layout.getState().scrollByPath[__layout.runtime.currentFile]===780')
+ await restart()
+ win.showInactive()
+ assert.deepEqual(await panes(),[false,false,true,false,false])
+ assert.equal(await run('__layout.previewScroll.scrollTop'),780,'Restart should restore saved progress in the visible preview')
+ checks.push('immersive reading retains the tab position from recents and scroll progress after restart')
+ await switchLayout('writing')
+ assert.deepEqual(await panes(),[false,true,true,true,false])
+ await until('__layout.editor.lineAtTop()>1')
+ await run('__layout.previewScroll.scrollTop=1050')
+ await until('__layout.getState().scrollByPath[__layout.runtime.currentFile]===1050')
+ await click('#btn-home')
+ await until('!__layout.runtime.currentFile')
+ await click('#home-recent .home-recent-item')
+ await until('__layout.runtime.currentFile==='+JSON.stringify(file)+' && __layout.editor.lineAtTop()>1')
+ // Wait beyond the scroll-save debounce. A smooth editor animation used to
+ // feed the closest Markdown block back into the preview and lose exact offsets.
+ await new Promise(resolve=>setTimeout(resolve,500))
+ assert.equal(await run('__layout.previewScroll.scrollTop'),1050)
+ checks.push('split writing keeps exact reading offsets while the editor follows the active block')
+ await click('#btn-layout-menu')
+ await click('#layout-reset')
+ assert.deepEqual(await panes(),[false,true,true,false,false])
+ await switchLayout('custom')
+ checks.push('layout profiles retain manual changes across restart, compress empty links and fit narrow windows')
+
  const luminance = value => {
-   const channels = value.match(/[\d.]+/g).slice(0, 3).map(x => Number(x) / 255)
+   const rgb = Array.isArray(value) ? value : value.match(/[\d.]+/g).slice(0, 3)
+   const channels = rgb.map(x => Number(x) / 255)
    const linear = channels.map(x => x <= .04045 ? x / 12.92 : ((x + .055) / 1.055) ** 2.4)
    return linear[0] * .2126 + linear[1] * .7152 + linear[2] * .0722
  }
@@ -133,26 +273,74 @@ app.whenReady().then(async()=>{
    const a = luminance(text), b = luminance(background)
    return (Math.max(a, b) + .05) / (Math.min(a, b) + .05)
  }
- await run('document.getElementById("btn-settings").click()')
- await until('document.querySelector("#app-settings:popover-open")')
- for (const theme of ['light','sepia','green','dark']) {
-   await run('document.querySelector("#theme-choice").value='+JSON.stringify(theme)+';document.querySelector("#theme-choice").dispatchEvent(new Event("change"))')
+ // Composite translucent backgrounds and color-mix() ink into sRGB pixels in Chromium.
+ function visibleColors(labelSelector, panelSelector) {
+   const panel = document.querySelector(panelSelector)
+   const label = document.querySelector(labelSelector)
+   const ctx = document.createElement('canvas').getContext('2d', {willReadFrequently:true})
+   const paint = color => {
+     ctx.fillStyle = color
+     ctx.fillRect(0, 0, 1, 1)
+     return Array.from(ctx.getImageData(0, 0, 1, 1).data).slice(0, 3)
+   }
+   paint(getComputedStyle(panel).backgroundColor)
+   const background = paint(getComputedStyle(label).backgroundColor)
+   return [paint(getComputedStyle(label).color), background]
+ }
+ const colors = (label, panel) => run('('+visibleColors.toString()+')('+JSON.stringify(label)+','+JSON.stringify(panel)+')')
+ await run('document.getElementById("btn-settings").focus();document.getElementById("btn-settings").click()')
+ await until('document.activeElement.matches("#app-settings input[name=theme]:checked")')
+ for (const theme of ['light','sepia','green','xuan','mist','dark','midnight']) {
+   await run('document.querySelector('+JSON.stringify('#app-settings input[value="'+theme+'"]')+').click()')
    assert.equal(await run('document.body.dataset.theme'),theme)
+   assert.equal(await run('__layout.editor.dark'),theme==='dark'||theme==='midnight')
+   for (const [label,panel] of [['#app-settings label:has(input:checked)','#app-settings'],['#library-count','#sidebar'],['.status-shortcut kbd','#statusbar']]) {
+     const pair = await colors(label,panel)
+     assert.ok(contrast(pair) >= 4.5, theme + ' ' + label + ' ' + pair)
+   }
    const primary = await run('(()=>{const s=getComputedStyle(document.querySelector("#empty-open-folder"));return [s.color,s.backgroundColor]})()')
    assert.ok(contrast(primary) >= 4.5, theme + ' primary ' + primary)
    await run('__layout.editor.onDirtyChange(true)')
-   const saveColors = () => run('[getComputedStyle(document.querySelector("#save-state")).color,getComputedStyle(document.querySelector("#statusbar")).backgroundColor]')
+   const saveColors = () => colors('#save-state','#statusbar')
    const pending = await saveColors()
    await run('__layout.editor.onSaveError(new Error("disk full"))')
    const failed = await saveColors()
-   assert.notEqual(pending[0], failed[0], theme)
+   assert.notDeepEqual(pending[0], failed[0], theme)
    assert.ok(contrast(pending)>=4.5 && contrast(failed)>=4.5, theme + ' status ' + [pending,failed])
    assert.equal(await run('document.querySelector("#save-retry").hidden'),false)
    await run('__layout.editor.onDirtyChange(false)')
+   const saved = await saveColors()
+   assert.ok(contrast(saved)>=4.5, theme + ' saved ' + saved)
    assert.equal(await run('document.querySelector("#save-retry").hidden'),true)
  }
- await run('document.querySelector("#app-settings").hidePopover()')
- checks.push('all four palettes keep primary and save-status text legible, with a separate retry action')
+ checks.push('all seven palettes synchronize the editor and keep library, shortcut, primary and save-status text legible')
+ win.webContents.debugger.attach('1.3')
+ await win.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled',{enabled:true})
+ await run('document.querySelector("#app-settings input[value=auto]").click();document.querySelector("#app-settings input:checked").focus()')
+ assert.equal(await run('__layout.getState().theme'),'auto')
+ await press('ArrowRight',39)
+ await until('__layout.getState().theme==="light" && document.activeElement.matches("input[value=light]:checked")')
+ await press('Tab',9)
+ await until('document.activeElement.id==="settings-reading"')
+ await press(' ',32)
+ await until('document.querySelector("dialog.reading-settings[open]") && !document.querySelector("#app-settings:popover-open")')
+ await press('Escape',27)
+ await until('!document.querySelector("dialog[open]") && document.activeElement.id==="btn-settings"')
+ await press(' ',32)
+ await until('document.activeElement.matches("#app-settings input[value=light]:checked")')
+ // Chromium queues the dialog's close event. Reopen the settings popover
+ // within the same event loop turn and verify the old dialog cannot take focus.
+ const reopenImmediately = () => {
+   document.getElementById('settings-reading').click()
+   document.querySelector('dialog.reading-settings[open]').close()
+   document.getElementById('btn-settings').click()
+ }
+ await run('(' + reopenImmediately.toString() + ')()')
+ await until('!document.querySelector("dialog.reading-settings")')
+ assert.ok(await run('document.activeElement.matches("#app-settings input[value=light]:checked")'), 'A delayed close stole focus from the reopened settings')
+ await press('Escape',27)
+ await until('!document.querySelector("#app-settings:popover-open") && document.activeElement.id==="btn-settings"')
+ checks.push('settings follows system, supports native radio arrow keys and returns focus from reading layout and Escape')
 
  await fs.mkdir(path.join(process.cwd(),'verify'),{recursive:true});await fs.writeFile(path.join(process.cwd(),'verify','workspace-layout.png'),(await win.webContents.capturePage()).toPNG())
  console.log('LAYOUT_UI PASS '+JSON.stringify({checks}));clearTimeout(timer);finish(0)

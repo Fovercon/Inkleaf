@@ -1,9 +1,12 @@
 import { element, toolDialog } from './toolDialog'
+import { currentTheme, isDark } from './theme'
 
 const EXPORT_CSS_EXTRA = `
-  html, body { display: block; height: auto; overflow: visible; margin: 0; padding: 0; background: #fff; }
-  .md-preview { margin: 0 auto; padding: 48px 12px 90px; box-sizing: border-box; }
+  html, body { display: block; height: auto; overflow: visible; margin: 0; padding: 0; }
+  .md-preview { margin: 0 auto; padding: 48px var(--reading-padding, 12px) 90px; box-sizing: border-box; }
   @media print {
+    body { background: #fff; }
+    .mermaid-block { background: var(--diagram-paper, transparent); print-color-adjust: exact; }
     .md-preview { max-width: 100%; padding: 0; }
     pre, table, figure, .mermaid-block, .katex-display { page-break-inside: avoid; }
     h1, h2, h3, h4 { page-break-after: avoid; }
@@ -41,7 +44,14 @@ async function toDataUrl(url: string): Promise<string | null> {
 }
 
 export async function buildStandaloneHtml(previewEl: HTMLElement, title: string): Promise<string> {
+  const theme = currentTheme()
   const clone = previewEl.cloneNode(true) as HTMLElement
+  const scale = document.documentElement.style.getPropertyValue('--font-scale')
+  if (scale) clone.style.setProperty('--font-scale', scale)
+  // The SVG is rendered with light labels in dark mode, even on white paper.
+  if (isDark() && clone.querySelector('.mermaid-block')) {
+    clone.style.setProperty('--diagram-paper', getComputedStyle(document.body).backgroundColor)
+  }
   let css = ''
   try {
     const res = await fetch('renderer.css')
@@ -76,7 +86,7 @@ export async function buildStandaloneHtml(previewEl: HTMLElement, title: string)
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${escapeContent(title)}</title>
 </head>
-<body data-theme="light">
+<body data-theme="${escapeContent(theme)}">
 <style>${css}${EXPORT_CSS_EXTRA}</style>
 ${clone.outerHTML}
 </body>

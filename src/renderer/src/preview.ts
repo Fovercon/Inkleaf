@@ -7,6 +7,7 @@ import deflistPlugin from 'markdown-it-deflist'
 import hljs from 'highlight.js/lib/common'
 import DOMPurify from 'dompurify'
 import { currentTheme, onThemeChange } from './theme'
+import { isDarkTheme } from '../../shared/themes'
 import { localImageMarkdownPlugin, prepareImageMarkup, bindPreviewImages } from './localImages'
 import {
   getMarkdownRevision,
@@ -132,7 +133,7 @@ function ensurePipeline() {
 // ---------------- Mermaid：代码块处理器（懒加载 + 缓存） ----------------
 
 function mermaidTheme(): 'dark' | 'default' {
-  return currentTheme() === 'dark' ? 'dark' : 'default'
+  return isDarkTheme(currentTheme()) ? 'dark' : 'default'
 }
 
 let mermaidReady: Promise<typeof import('mermaid')['default']> | null = null
@@ -329,17 +330,15 @@ export async function snapshotForExport(scroller: HTMLElement, container: HTMLEl
 }
 
 onThemeChange(async () => {
-  // mermaid diagrams are baked with a theme; drop the cache and re-render, keep scroll position
+  // Reinitialize on the next Mermaid block, including a switch from the home page.
+  // Plain Markdown pages should not need to import the diagram engine to change colors.
   mermaidCache.clear()
+  mermaidReady = null
   if (!last) return
   // render into the content container (#preview) — rendering into the scroller would
   // destroy the container element itself and detach it from the document
-  const previous = last
-  const { scroller, container, text, filePath } = previous
+  const { scroller, container, text, filePath } = last
   const scroll = scroller.scrollTop
-  const mermaid = await getMermaid()
-  if (last !== previous) return
-  mermaid.initialize(mermaidInitOptions())
   const render = startRender(scroller, container, text, filePath)
   await render.ready
   if (last === render) scroller.scrollTop = scroll

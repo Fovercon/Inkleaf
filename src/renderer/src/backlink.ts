@@ -7,6 +7,7 @@ export async function refreshBacklinks(currentPath: string | null, scanMentions 
   const epoch=++request, host=document.getElementById('backlink-list')
   if(!host) return
   host.replaceChildren()
+  host.classList.remove('no-relations')
   if (!currentPath || host.closest('.pane-collapsed')) {
     void window.mdr.indexRelations?.(null).catch(() => {})
     return
@@ -16,6 +17,11 @@ export async function refreshBacklinks(currentPath: string | null, scanMentions 
     const result: RelationResult = window.mdr.indexRelations ? await window.mdr.indexRelations(currentPath, scanMentions) : { backlinks: (await window.mdr.indexBacklinks(currentPath)).map(link => ({ ...link, context: '' })), mentions: [] }
     if(epoch!==request) return
     host.replaceChildren()
+    if (!result.mentionsDeferred && !result.backlinks.length && !result.mentions.length) {
+      host.classList.add('no-relations')
+      host.append(element('p', '暂无反向链接或未链接提及', 'tree-empty'))
+      return
+    }
     for(const [title,links] of [['反向链接',result.backlinks],['未链接提及',result.mentions]] as const) {
       if (title === '未链接提及' && result.mentionsDeferred) {
         const scan = element('button', '查找未链接提及', 'backlink-item')

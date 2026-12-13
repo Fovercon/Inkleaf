@@ -3,6 +3,7 @@ import { openServiceSettings } from './serviceSettings'
 import { createModelSession } from './modelClient'
 import { applyModelResult, type ModelSelection } from './modelSelection'
 import { renderModelMarkdown } from './modelMarkdown'
+import { formatShortcut } from './platform'
 import { surfaceButton as button, modelConnectionLabel, copyModelText } from './modelSurface'
 import type { DocumentToolsContext } from './documentTools'
 import type { ModelMessage } from '../../shared/services'
@@ -11,25 +12,40 @@ export function modelChatPanel(ctx: DocumentToolsContext, source: ModelSelection
   const node = element('aside', '', 'ai-chat-panel'); node.id = 'ai-chat-panel'; node.setAttribute('aria-label', 'AI 问询侧栏')
   let disposed = false, pending = false, history: ModelMessage[] = [], lastOutput = '', lastSuccess = false, applying = false
   let renderTimer: ReturnType<typeof setTimeout> | undefined
-  const header = element('header', '', 'model-surface-header'), title = element('div')
-  title.append(element('strong', 'AI 问询'), element('small', '围绕这段文字，继续想一想')); header.append(title)
-  const fresh = button('新对话', () => { if (!pending && !applying) { history = []; lastOutput = ''; lastSuccess = false; messages.replaceChildren(); status.textContent = '已清空对话，引用选文保持不变。'; update() } }, header)
+  const header = element('header', '', 'model-surface-header')
+  header.append(element('strong', 'AI 问询'))
+  const fresh = button('新对话', () => {
+    if (pending || applying) return
+    history = []; lastOutput = ''; lastSuccess = false; messages.replaceChildren()
+    status.textContent = '已清空对话，引用选文保持不变。'
+    update(); question.focus()
+  }, header)
+  button('模型连接', () => openServiceSettings('model'), header)
   const close = () => { if (disposed) return; disposed = true; task.dispose(); off(); clearTimeout(renderTimer); node.remove(); document.body.classList.remove('ai-chat-open'); window.dispatchEvent(new Event('resize')); onClose() }
   button('关闭', close, header)
   const info = element('p', '', 'model-connection'), off = modelConnectionLabel(info)
   const quote = element('details', '', 'model-source'); quote.append(element('summary', `引用选文 · ${source.text.length} 字 · ${source.path.split('/').pop()}`), element('blockquote', source.text))
   const messages = element('div', '', 'model-messages'); messages.setAttribute('role', 'log'); messages.setAttribute('aria-label', '问询对话')
   const composer = element('div', '', 'model-composer'), question = element('textarea')
-  question.setAttribute('aria-label', '向 AI 提问'); question.placeholder = '基于选文提问，或继续追问…'; question.maxLength = 4000; question.rows = 3
+  question.setAttribute('aria-label', '向 AI 提问'); question.placeholder = '基于选文提问，或继续追问…'; question.maxLength = 4000; question.rows = 2
   question.value = action === 'summarize' ? '请总结这段选文的主要内容。' : '请解释这段选文中的概念、逻辑与背景。'
-  const actions = element('div', '', 'model-surface-actions'), status = element('p', '只发送引用选文与本次对话；生成内容请核对。图片需点击后加载。', 'model-status'); status.setAttribute('role', 'status')
+  const actions = element('div', '', 'model-surface-actions'), status = element('p', '', 'model-status'); status.setAttribute('role', 'status')
+  const tools = element('div', '', 'model-surface-actions model-output-actions')
+  const copy = button('复制回答', () => copyModelText(lastOutput, status), tools)
+  const insert = button('插入选文后', () => void apply(), tools)
+  const hint = element('small', formatShortcut('CmdOrCtrl+Enter') + ' 发送')
+  actions.append(hint)
   const send = button('发送', () => void ask(), actions), stop = button('停止', () => { task.cancel(); status.textContent = '正在取消…' }, actions)
-  button('模型连接', () => openServiceSettings('model'), actions)
-  const copy = button('复制回答', () => copyModelText(lastOutput, status), actions)
-  const insert = button('插入选文后', () => void apply(), actions)
-  composer.append(question, actions, status); node.append(header, info, quote, messages, composer)
+  send.className = 'model-primary'
+  send.setAttribute('aria-keyshortcuts', window.mdr.platform === 'darwin' ? 'Meta+Enter' : 'Control+Enter')
+  const disclosure = element('small', '只发送选文和本次对话，图片需点击加载。', 'model-disclosure')
+  composer.append(question, actions, status); node.append(header, info, quote, messages, tools, composer, disclosure)
   document.body.append(node); document.body.classList.add('ai-chat-open'); window.dispatchEvent(new Event('resize'))
   const update = () => {
+    send.hidden = pending; stop.hidden = !pending; hint.hidden = pending
+    tools.hidden = pending || !lastOutput
+    insert.hidden = !source.applicable || !lastSuccess && !applying
+    messages.setAttribute('aria-busy', String(pending))
     send.disabled = pending || applying || !question.value.trim() || source.text.length > 20000
     stop.disabled = !pending; copy.disabled = !lastOutput; insert.disabled = pending || applying || !lastSuccess || !source.applicable; fresh.disabled = pending || applying
     question.disabled = pending || applying
@@ -67,7 +83,7 @@ export function modelChatPanel(ctx: DocumentToolsContext, source: ModelSelection
     } finally { pending = false; if (!disposed) update() }
   }
   question.oninput = update
-  question.onkeydown = event => { if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') { event.preventDefault(); void ask() } }
+  question.onkeydown = event => { if (!event.isComposing && (event.metaKey || event.ctrlKey) && event.key === 'Enter') { event.preventDefault(); void ask() } }
   if (source.text.length > 20000) status.textContent = '选文超过 20000 字符，请缩小选择范围。'
   update(); question.focus()
   if (source.text.length <= 20000) void ask()

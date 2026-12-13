@@ -37,6 +37,33 @@ export function listPanels(): PanelDef[] {
   return [...panels.values()]
 }
 
+/** Allocate the document first. An explicitly opened rail takes precedence on
+ * small windows. None of the temporary widths is written to UI preferences. */
+export function fitWorkspace(width: number, split: boolean, left: number, right: number, preferred?: PanelSlot) {
+  const minimumLeft = Math.min(left, 192)
+  const minimumRight = Math.min(right, 166)
+  let available = Math.max(0, width - (split ? 680 : 480))
+  if (preferred) {
+    const preferredWidth = preferred === 'left' ? left : right
+    available = Math.max(available, Math.min(preferredWidth, 240, Math.max(192, width - (split ? 480 : 320))))
+  }
+  if (left && right && available < minimumLeft + minimumRight) {
+    if (preferred === 'right') left = 0
+    else right = 0
+  }
+  if (available < minimumLeft) left = 0
+  if (available < minimumRight) right = 0
+  if (left + right > available) {
+    const minLeft = left ? minimumLeft : 0
+    const minRight = right ? minimumRight : 0
+    const spare = available - minLeft - minRight
+    const wanted = left + right - minLeft - minRight
+    left = minLeft + Math.round(spare * (left - minLeft) / wanted)
+    right = available - left
+  }
+  return { left, right, documentWidth: width - left - right }
+}
+
 /** 通用拖宽：按注册信息为面板挂接 resizer */
 export function attachPanelResizers(
   readWidth: (id: string) => number,
