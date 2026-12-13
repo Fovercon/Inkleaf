@@ -18,6 +18,7 @@ let view: View = 'installed', selected = '', tab: DetailTab = 'about'
 let catalog: CatalogState = { entries: [], source: 'bundled' }
 const overlay = () => document.getElementById('pc-overlay')
 const visible = () => overlay()?.classList.contains('visible')
+const narrow = window.matchMedia('(max-width: 680px)')
 const exampleMd = new MarkdownIt({ html: false }).use(calloutMarkdown)
 
 // Manually installed plugin metadata is untrusted, including the types of optional fields.
@@ -44,12 +45,16 @@ function captureFocus(): FocusTarget {
   const el = document.activeElement as HTMLElement | null
   return { id: el?.id, plugin: el?.closest<HTMLElement>('[data-id]')?.dataset.id, action: el?.dataset.action, command: el?.dataset.cmd }
 }
-function restoreFocus(target: FocusTarget) {
+function restoreFocus(target: FocusTarget, fallback = true) {
   if (!visible()) return
   const button = [...(overlay()?.querySelectorAll<HTMLElement>('button, input, select') ?? [])].find(el =>
-    !(el as HTMLButtonElement).disabled && (target.id ? el.id === target.id : target.plugin && el.closest<HTMLElement>('[data-id]')?.dataset.id === target.plugin &&
+    el.getClientRects().length && !(el as HTMLButtonElement).disabled && (target.id ? el.id === target.id : target.plugin && el.closest<HTMLElement>('[data-id]')?.dataset.id === target.plugin &&
       (target.action ? el.dataset.action === target.action : target.command && el.dataset.cmd === target.command)))
-  ;(button ?? document.querySelector<HTMLElement>('.pc-close'))?.focus()
+  if (button) button.focus()
+  else if (fallback) {
+    const selector = narrow.matches && overlay()?.classList.contains('detail-open') ? '#pc-back' : '.pc-card.selected .pc-row'
+    ;(document.querySelector<HTMLElement>(selector) ?? document.getElementById('pc-search'))?.focus()
+  }
 }
 async function action(message: string, work: () => Promise<string | void>): Promise<void> {
   if (busy) return
@@ -57,7 +62,11 @@ async function action(message: string, work: () => Promise<string | void>): Prom
   busy = true; status(message); renderPlugins()
   try { status(await work() ?? '') }
   catch (err) { status(err instanceof Error ? err.message : String(err), true) }
-  finally { busy = false; renderPlugins(); restoreFocus(focus) }
+  finally {
+    const lostFocus = document.activeElement === document.body
+    busy = false; renderPlugins()
+    if (lostFocus) restoreFocus(focus)
+  }
 }
 function checkActivation(id: string, ok: boolean) {
   if (!ok) throw Error(pluginSnapshot().find(p => p.id === id)?.message ?? '插件未能启用，请重试')
@@ -71,16 +80,18 @@ export function openPluginCenter(pluginId?: string): void {
     ;(document.getElementById('pc-category') as HTMLSelectElement).value = ''
   }
   if (!subscribed) { onPluginStateChange(renderPlugins); subscribed = true }
+  overlay()!.classList.toggle('detail-open', !!pluginId)
   overlay()!.classList.add('visible'); renderPlugins()
-  document.querySelector<HTMLElement>('.pc-close')?.focus()
+  const initialFocus = document.getElementById(pluginId ? 'pc-heading' : 'pc-search')
+  initialFocus?.focus()
   void action('正在读取插件…', async () => {
     await discoverExternalPlugins()
     catalog = await window.mdr.pluginsCatalog()
     updateCategories()
-    return catalog.warning ?? '启停选择自动保存。安装前可在详情中了解用法与权限。'
+    if (catalog.warning) throw Error(catalog.warning)
   }).then(() => {
-    if (pluginId && visible() && selected === pluginId) {
-      const toggle = document.querySelector<HTMLButtonElement>('.pc-card.selected [data-action="toggle"]')
+    if (pluginId && visible() && selected === pluginId && document.activeElement === initialFocus) {
+      const toggle = document.querySelector<HTMLButtonElement>('#pc-detail [data-action="toggle"]')
       toggle?.scrollIntoView({ block: 'nearest' })
       toggle?.focus()
     }
@@ -97,7 +108,7 @@ function updateCategories() {
 function renderPlugins(): void {
   const host = document.getElementById('pc-list')
   if (!host) return
-  const focus = captureFocus(), focusedInList = host.contains(document.activeElement), scroll = host.scrollTop
+  const focus = captureFocus(), contentFocused = host.contains(document.activeElement) || document.getElementById('pc-detail')?.contains(document.activeElement), scroll = host.scrollTop
   const plugins = pluginSnapshot().sort((a, b) => Number(b.bundled) - Number(a.bundled) || a.id.localeCompare(b.id))
   const source: (PluginSnapshot | CatalogEntry)[] = view === 'discover' ? directory() : view === 'updates' ? plugins.filter(p => update(p)) : plugins
   const query = (document.getElementById('pc-search') as HTMLInputElement).value.trim().toLocaleLowerCase()
@@ -111,35 +122,54 @@ function renderPlugins(): void {
   host.replaceChildren(...filtered.map(p => card(installed(p.id) ?? p)))
   if (!filtered.length) {
     const empty = document.createElement('div'); empty.className = 'pc-empty'
-    empty.textContent = query || category ? '没有匹配的插件，试试其他关键词或分类。' : view === 'updates' ? '暂无可用更新。可点击「检查更新」获取最新官方目录；其他插件可从详情页导入新版。' : '还没有插件。可以浏览「发现插件」或从文件夹安装。'
+    const title = document.createElement('h3')
+    title.textContent = query || category ? '没有匹配的插件' : view === 'updates' ? '暂无可用更新' : '还没有插件'
+    const message = document.createElement('p')
+    message.textContent = query || category ? '试试其他关键词或分类。' : view === 'updates' ? '点击「检查更新」可获取最新插件目录。' : '可以浏览「发现插件」或从文件夹安装。'
+    empty.append(title, message)
+    if (query || category) {
+      const reset = document.createElement('button')
+      reset.className = 'pc-btn'; reset.textContent = '清除筛选'
+      reset.addEventListener('click', () => {
+        const input = document.getElementById('pc-search') as HTMLInputElement
+        input.value = ''; (document.getElementById('pc-category') as HTMLSelectElement).value = ''
+        renderPlugins(); input.focus()
+      })
+      empty.appendChild(reset)
+    }
     host.appendChild(empty)
+    overlay()?.classList.remove('detail-open')
   }
   host.scrollTop = scroll; host.setAttribute('aria-busy', String(busy))
-  document.getElementById('pc-summary')!.textContent = `${filtered.length} 个插件${view === 'installed' ? ` · ${plugins.filter(p => p.state === 'active').length} 个运行中` : ''}`
+  document.getElementById('pc-summary')!.textContent = `${filtered.length} 个插件${view === 'installed' ? ` · ${filtered.filter(p => 'state' in p && p.state === 'active').length} 个运行中` : ''}`
   for (const [key, count] of [['installed', plugins.length], ['discover', directory().length], ['updates', plugins.filter(p => update(p)).length]] as const) document.getElementById('pc-count-' + key)!.textContent = String(count)
   document.querySelectorAll<HTMLButtonElement>('[data-view]').forEach(btn => { btn.classList.toggle('selected', btn.dataset.view === view); btn.setAttribute('aria-pressed', String(btn.dataset.view === view)) })
   document.querySelectorAll<HTMLButtonElement>('.pc-footer button').forEach(btn => { btn.disabled = busy })
   renderDetail()
-  if (focusedInList) restoreFocus(focus)
+  if (contentFocused) restoreFocus(focus, !busy)
 }
-function permissionHtml(permissions: string[]) { return permissions.length ? permissions.map(p => `<span class="pc-perm">${e(PERMISSION_LABEL[p] ?? p)}</span>`).join('') : '<span class="pc-perm none">无需额外权限</span>' }
+function selectPlugin(id: string, openDetail: boolean) {
+  selected = id; tab = 'about'
+  overlay()?.classList.toggle('detail-open', openDetail)
+  renderPlugins()
+  if (narrow.matches && openDetail) document.getElementById('pc-back')?.focus()
+  else restoreFocus({ plugin: id, action: 'details' })
+}
 function card(p: PluginSnapshot | CatalogEntry): HTMLElement {
   const actual = installed(p.id), c = entry(p.id), d = details(p)
   const el = document.createElement('div')
-  el.className = 'pc-card' + (actual?.state === 'disabled' ? ' off' : '') + (selected === p.id ? ' selected' : '')
+  el.className = 'pc-card' + (selected === p.id ? ' selected' : '')
   el.dataset.id = p.id
-  const lock = busy ? 'disabled' : ''
-  const running = actual?.state === 'active' || actual?.state === 'activating'
-  const unavailable = busy || !actual || ['disabled', 'error', 'activating'].includes(actual.state)
-  el.innerHTML = `<div class="pc-head"><div class="pc-title"><button class="pc-name" data-action="details" aria-label="查看${e(p.name)}详情">${e(p.name)}</button><span class="pc-src">${p.bundled ? '内置' : '外部'}</span>
-    ${actual ? `<span class="pc-state ${actual.state}">${STATE_LABEL[actual.state]}</span>` : ''}</div></div>
-    <div class="pc-meta">${e(p.id)} · v${e(p.version)}${actual && update(actual) ? ` <span class="pc-update-badge">可更新至 ${e(c!.version)}</span>` : ''}</div>
-    <div class="pc-desc">${e(d.description || c?.description || '此插件暂未提供说明。')}</div>
-    ${actual?.message ? `<div class="pc-error">${e(actual.message)}</div>` : ''}
-    <div class="pc-perms">${permissionHtml(p.permissions)}</div>
-    <div class="pc-actions">${actual ? `<button class="pc-btn" data-action="toggle" ${lock}>${running ? '停用' : actual.state === 'error' ? '重试启用' : '启用'}</button>${actual.bundled ? '' : `<button class="pc-btn" data-action="reload" ${lock}>重新加载</button><button class="pc-btn danger" data-action="uninstall" ${lock}>卸载</button>`}` : `<button class="pc-btn primary" data-action="catalog" ${lock}>安装</button>`}</div>
-    ${actual?.commands.length ? `<div class="pc-cmds">${actual.commands.map(cmd => `<button class="pc-cmd" data-cmd="${e(cmd.id)}" ${unavailable ? 'disabled' : ''}>▸ ${e(cmd.title)}</button>`).join('')}</div>` : ''}`
-  el.querySelector('[data-action="details"]')?.addEventListener('click', () => { selected = p.id; tab = 'about'; renderPlugins(); restoreFocus({ plugin: p.id, action: 'details' }) })
+  const state = actual?.state ?? 'available'
+  el.innerHTML = `<button class="pc-row" data-action="details" aria-current="${selected === p.id}" tabindex="${selected === p.id ? 0 : -1}" aria-controls="pc-detail" data-tooltip="查看「${e(p.name)}」详情">
+    <span class="pc-row-head"><strong>${e(p.name)}</strong><span class="pc-state ${state}">${actual ? STATE_LABEL[actual.state] : '待安装'}</span></span>
+    <span class="pc-desc">${e(d.description || c?.description || '此插件暂未提供说明。')}</span>
+    ${actual && update(actual) ? `<span class="pc-update-badge">可更新至 v${e(c!.version)}</span>` : ''}</button>`
+  el.querySelector('button')!.addEventListener('click', () => selectPlugin(p.id, true))
+  return el
+}
+function bindManagement(el: HTMLElement, p: PluginSnapshot) {
+  const running = p.state === 'active' || p.state === 'activating'
   el.querySelector('[data-action="toggle"]')?.addEventListener('click', () => void action(`正在${running ? '停用' : '启用'}「${p.name}」…`, async () => {
     const current = installed(p.id)
     if (!current || !window.ink) throw Error('找不到插件，请刷新重试')
@@ -151,18 +181,16 @@ function card(p: PluginSnapshot | CatalogEntry): HTMLElement {
     if (!await window.mdr.confirm({ title: '卸载插件', message: `将「${p.name}」移到废纸篓吗？`, okLabel: '卸载' })) return '已取消卸载。'
     await uninstallPlugin(p.id); return `已卸载「${p.name}」，文件已移到废纸篓。`
   }))
-  el.querySelector('[data-action="catalog"]')?.addEventListener('click', () => void installCatalog(p.id))
   el.querySelectorAll<HTMLButtonElement>('[data-cmd]').forEach(btn => btn.addEventListener('click', () => void action('正在执行命令…', async () => {
     const command = getCommand(btn.dataset.cmd ?? '')
     if (!command || command.when?.() === false) throw Error('命令暂不可用，请先启用插件')
     await command.run(); checkActivation(p.id, installed(p.id)?.state === 'active'); closePluginCenter()
   })))
-  return el
 }
 async function finishInstall(result: PluginResult, upgrading: boolean): Promise<string> {
   if (result.canceled) return '已取消。'
   if (!result.ok) throw Error(result.error ?? '安装失败')
-  try { await discoverExternalPlugins() } catch (err) { throw Error(`文件已${upgrading ? '更新' : '安装'}，但列表刷新失败，请点击「刷新」：${String(err)}`) }
+  try { await discoverExternalPlugins() } catch (err) { throw Error(`文件已${upgrading ? '更新' : '安装'}，但列表刷新失败，请点击「刷新列表」：${String(err)}`) }
   const p = result.id ? installed(result.id) : undefined
   if (p?.state === 'error') throw Error(`文件已更新，但插件未能启动：${p.message}。可停用后从本地修复，或安装后续版本。`)
   updateCategories()
@@ -175,23 +203,55 @@ async function installCatalog(id: string) {
 }
 function renderDetail() {
   const host = document.getElementById('pc-detail')!
-  const oldScroll = host.scrollTop
+  const oldScroll = host.dataset.id === selected ? host.scrollTop : 0
   const p = installed(selected), c = entry(selected), info = p ?? c
-  if (!info) { host.innerHTML = '<div class="pc-detail-empty"><span>✦</span><p>选择一个插件，了解它能做什么。</p></div>'; return }
+  if (!info) {
+    delete host.dataset.id
+    host.replaceChildren()
+    return
+  }
   // Never describe an installed older version as if it already has catalog-only features.
   const d = details(p && p.version !== c?.version ? p : { ...c, ...p, description: p?.description || c?.description })
   const examples = d.examples ?? []
   const versions = [...new Map([...(p && update(p) ? details(c!).changelog ?? [] : []), ...(d.changelog ?? [])].map(item => [item.version, item])).values()]
   host.dataset.id = info.id
-  host.innerHTML = `<div class="pc-detail-head"><span class="pc-detail-icon">${info.bundled ? '❖' : '✦'}</span><h2>${e(info.name)}</h2><p>${e(d.description ?? '')}</p><div class="pc-meta">v${e(info.version)} · ${e(d.author || '作者未提供')} · ${e(d.category || '其他')}</div>
-    <div class="pc-perms">${permissionHtml(info.permissions)}</div>
-    ${d.minAppVersion ? `<p class="pc-meta">需要墨页 ${e(d.minAppVersion)} 或更新版本</p>` : ''}
-    <div class="pc-detail-actions">${p && !p.bundled ? `<button class="pc-btn" id="pc-local-update" ${busy ? 'disabled' : ''}>从文件夹更新…</button>` : ''}${p && update(p) && !p.bundled ? `<button class="pc-btn primary" id="pc-upgrade" ${busy ? 'disabled' : ''}>更新至 ${e(c!.version)}</button>` : !p && !info.bundled ? `<button class="pc-btn primary" id="pc-upgrade" ${busy ? 'disabled' : ''}>安装插件</button>` : ''}</div>
-    ${p?.bundled ? '<p class="pc-meta">内置插件随墨页更新。</p>' : ''}${p && update(p) ? `<p class="pc-update-badge">目录最新版本：${e(c!.version)}${p.bundled ? '，请更新墨页软件获取。' : ''}</p>` : ''}
-    ${p && !c && !p.bundled ? '<p class="pc-meta">此插件不在官方目录中，请从作者处获取新版。</p>' : ''}</div>
+  const newer = p && update(p)
+  const lock = busy ? 'disabled' : ''
+  const running = p?.state === 'active' || p?.state === 'activating'
+  const toggleLabel = running ? '停用' : p?.state === 'error' ? '重试启用' : '启用'
+  const metadata = [info.bundled ? '内置插件' : '外部插件', d.category, 'v' + info.version, d.author].filter((item): item is string => !!item).map(e).join(' · ')
+  const commands = p?.commands.length ? `<h3>插件命令</h3><div class="pc-cmds">${p.commands.map(cmd => `<button class="pc-cmd" data-cmd="${e(cmd.id)}" ${busy || ['disabled', 'error', 'activating'].includes(p.state) ? 'disabled' : ''}>${e(cmd.title)}<span aria-hidden="true">↗</span></button>`).join('')}</div>` : ''
+  const permissionNote: Record<string, string> = {
+    render: '允许插件读取渲染后的文档内容，调整预览显示。',
+    commands: '允许插件向命令面板添加操作。',
+    model: '允许插件通过已配置的模型连接发送请求。'
+  }
+  const permissions = info.permissions.length ? info.permissions.map(key => `<li><strong>${e(PERMISSION_LABEL[key] ?? key)}</strong>${permissionNote[key] ? `<span>${permissionNote[key]}</span>` : ''}</li>`).join('') : '<li>无需额外权限。</li>'
+  const about = `<h3>如何使用</h3><p class="pc-usage">${e(d.usage || '作者尚未提供使用说明。')}</p>
+    ${commands}<h3>插件权限</h3><ul class="pc-permissions">${permissions}</ul>
+    <p class="pc-meta">插件标识 · ${e(info.id)}</p>
+    ${p && !info.bundled ? `<div class="pc-maintenance"><button class="pc-btn" data-action="reload" ${lock}>重新加载</button><button class="pc-btn" id="pc-local-update" ${lock}>从文件夹更新…</button><button class="pc-btn danger" data-action="uninstall" ${lock}>卸载</button></div>` : ''}`
+  host.innerHTML = `<button id="pc-back" class="pc-btn"><svg class="icon" aria-hidden="true"><use href="#i-left"/></svg>返回插件列表</button>
+    <div class="pc-detail-head"><p class="pc-meta">${metadata}</p><h2>${e(info.name)}</h2><p class="pc-lead">${e(d.description ?? '')}</p>
+    <div class="pc-detail-actions">${p ? `<button class="pc-btn${running || newer ? '' : ' primary'}" data-action="toggle" ${lock}>${toggleLabel}</button><span class="pc-state ${p.state}">${STATE_LABEL[p.state]}</span>` : ''}
+    ${!info.bundled && (!p || newer) ? `<button class="pc-btn primary" id="pc-upgrade" ${lock}>${p ? '更新至 v' + e(c!.version) : '安装插件'}</button>` : ''}</div>
+    ${p?.message ? `<p class="pc-error">${e(p.message)}</p>` : ''}
+    ${info.bundled && newer ? `<p class="pc-update-badge">v${e(newer.version)} 随新版墨页提供。</p>` : ''}
+    ${p && !c && !p.bundled ? '<p class="pc-meta">此插件未收录在官方目录，可从文件夹更新。</p>' : ''}
+    ${d.minAppVersion ? `<p class="pc-meta">需要墨页 ${e(d.minAppVersion)} 或更新版本</p>` : ''}</div>
     <div class="pc-detail-tabs" role="tablist" aria-label="插件详情栏目">${([['about', '介绍'], ['examples', '使用示例'], ['versions', '版本记录']] as const).map(([key, label]) => `<button id="pc-tab-${key}" role="tab" aria-selected="${tab === key}" aria-controls="pc-detail-content" tabindex="${tab === key ? 0 : -1}" data-tab="${key}">${label}</button>`).join('')}</div>
-    <div id="pc-detail-content" role="tabpanel" aria-labelledby="pc-tab-${tab}">${tab === 'about' ? `<h3>如何使用</h3><p class="pc-usage">${e(d.usage || '作者尚未提供使用说明。启用后可使用插件提供的预览扩展或命令。')}</p><h3>权限说明</h3><p>${info.permissions.includes('render') ? '处理文档预览：插件能接收渲染后的文档内容并返回显示结果。' : ''}${info.permissions.includes('commands') ? ' 提供命令：插件可以向命令面板添加操作。' : ''}${info.permissions.length ? '' : '此插件未声明额外权限。'}</p><p class="pc-meta">外部插件在隔离环境运行。安装完成后由你选择是否启用。</p>` : tab === 'versions' ? versions.length ? versions.map(v => `<article class="pc-version"><h3>v${e(v.version)}</h3><p>${e(v.notes)}</p></article>`).join('') : '<p class="pc-empty">作者尚未提供版本记录。</p>' : examples.length ? examples.map((x, index) => `<article class="pc-example"><div><h3>${e(x.title)}</h3><button class="pc-btn" data-copy="${index}">复制写法</button></div><pre><code>${e(x.markdown.slice(0, 12000))}</code></pre><div class="pc-example-preview md-preview">${DOMPurify.sanitize(exampleMd.render(x.markdown.slice(0, 12000)), { ADD_ATTR: ['data-callout-title'], FORBID_TAGS: ['img', 'iframe', 'video', 'audio', 'source', 'style'] })}</div></article>`).join('') : '<p class="pc-empty">此插件无需特殊语法，启用后自动生效。作者未提供可复制示例。</p>'}</div>`
+    <div id="pc-detail-content" role="tabpanel" aria-labelledby="pc-tab-${tab}">${tab === 'about' ? about : tab === 'versions' ? versions.length ? versions.map(v => `<article class="pc-version"><h3>v${e(v.version)}</h3><p>${e(v.notes)}</p></article>`).join('') : '<p class="pc-empty">作者尚未提供版本记录。</p>' : examples.length ? examples.map((x, index) => `<article class="pc-example"><div><h3>${e(x.title)}</h3><button class="pc-btn" data-copy="${index}">复制写法</button></div><pre><code>${e(x.markdown.slice(0, 12000))}</code></pre><div class="pc-example-preview md-preview">${DOMPurify.sanitize(exampleMd.render(x.markdown.slice(0, 12000)), { ADD_ATTR: ['data-callout-title'], FORBID_TAGS: ['img', 'iframe', 'video', 'audio', 'source', 'style'] })}</div></article>`).join('') : '<p class="pc-empty">此插件无需特殊语法，启用后自动生效。作者未提供可复制示例。</p>'}</div>`
   host.scrollTop = oldScroll
+  if (tab === 'versions' && info.bundled) {
+    const note = document.createElement('p')
+    note.className = 'pc-meta'; note.textContent = '内置插件随墨页更新。'
+    host.querySelector('#pc-detail-content')?.prepend(note)
+  }
+  host.querySelector('#pc-back')?.addEventListener('click', () => {
+    overlay()?.classList.remove('detail-open')
+    restoreFocus({ plugin: selected, action: 'details' })
+  })
+  if (p) bindManagement(host, p)
   if (tab === 'examples' && p?.bundled) {
     for (const preview of host.querySelectorAll<HTMLElement>('.pc-example-preview')) {
       const dot = preview.querySelector('code.language-dot, code.language-graphviz')
@@ -223,14 +283,27 @@ export function setupPluginCenter(): void {
   document.getElementById('btn-plugins')?.addEventListener('click', () => openPluginCenter())
   document.querySelector('.pc-close')?.addEventListener('click', closePluginCenter)
   overlay()?.addEventListener('click', event => { if (event.target === event.currentTarget) closePluginCenter() })
-  document.querySelectorAll<HTMLButtonElement>('[data-view]').forEach(btn => btn.addEventListener('click', () => { view = btn.dataset.view as View; selected = ''; tab = 'about'; renderPlugins() }))
+  document.querySelectorAll<HTMLButtonElement>('[data-view]').forEach(btn => btn.addEventListener('click', () => { view = btn.dataset.view as View; selected = ''; tab = 'about'; overlay()?.classList.remove('detail-open'); renderPlugins() }))
   document.getElementById('pc-search')?.addEventListener('input', renderPlugins)
   document.getElementById('pc-category')?.addEventListener('change', renderPlugins)
+  document.getElementById('pc-list')?.addEventListener('keydown', event => {
+    if (!(event.target instanceof HTMLElement) || !event.target.closest('.pc-row')) return
+    const rows = [...document.querySelectorAll<HTMLElement>('#pc-list .pc-card')]
+    const index = rows.indexOf(event.target.closest<HTMLElement>('.pc-card')!)
+    let next = index
+    if (event.key === 'ArrowDown') next = Math.min(index + 1, rows.length - 1)
+    else if (event.key === 'ArrowUp') next = Math.max(index - 1, 0)
+    else if (event.key === 'Home') next = 0
+    else if (event.key === 'End') next = rows.length - 1
+    else return
+    event.preventDefault()
+    if (next !== index) selectPlugin(rows[next].dataset.id!, false)
+  })
   document.addEventListener('keydown', event => {
     if (!visible()) return
     if (event.key === 'Escape') { event.preventDefault(); event.stopImmediatePropagation(); closePluginCenter() }
     if (event.key === 'Tab') {
-      const controls = [...(overlay()?.querySelectorAll<HTMLElement>('button:not(:disabled):not([tabindex="-1"]), input:not(:disabled), select:not(:disabled)') ?? [])]
+      const controls = [...(overlay()?.querySelectorAll<HTMLElement>('button:not(:disabled):not([tabindex="-1"]), input:not(:disabled), select:not(:disabled)') ?? [])].filter(el => el.getClientRects().length)
       const index = controls.indexOf(document.activeElement as HTMLElement)
       if (index === -1 || (event.shiftKey ? index === 0 : index === controls.length - 1)) { event.preventDefault(); (event.shiftKey ? controls.at(-1) : controls[0])?.focus() }
     }
@@ -240,9 +313,8 @@ export function setupPluginCenter(): void {
   document.getElementById('pc-refresh')?.addEventListener('click', () => void action('正在刷新…', async () => { await discoverExternalPlugins(); catalog = await window.mdr.pluginsCatalog(); updateCategories(); return catalog.warning ?? '插件列表已刷新。' }))
   document.getElementById('pc-check-updates')?.addEventListener('click', () => void action('正在检查官方插件目录…', async () => {
     catalog = await window.mdr.pluginsCheckUpdates(); updateCategories()
-    const message = document.getElementById('pc-hint')!
-    message.textContent = catalog.checkedAt ? `目录检查时间：${new Date(catalog.checkedAt).toLocaleString()} · ${catalog.source === 'online' ? '在线官方目录' : '本地目录'}` : '正在使用随软件附带的官方目录。'
     if (catalog.warning) throw Error(catalog.warning)
-    return `检查完成，${pluginSnapshot().filter(p => update(p)).length} 个插件有新版本。外部插件按需更新。`
+    const checked = catalog.checkedAt ? new Date(catalog.checkedAt).toLocaleString() : '检查完成'
+    return `${checked} · ${pluginSnapshot().filter(p => update(p)).length} 个插件有新版本。`
   }))
 }

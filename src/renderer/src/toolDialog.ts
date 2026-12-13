@@ -19,7 +19,14 @@ export function toolDialog(title: string, wide = false, stacked = false) {
   let busy = false
   close.onclick = () => { if (!busy) dialog.close() }
   dialog.addEventListener('cancel', e => { if (busy) e.preventDefault() })
-  dialog.addEventListener('close', () => { dialog.remove(); if (!document.querySelector('dialog[open]')) { if (prior?.isConnected && prior !== document.body) prior.focus(); else document.getElementById('btn-tools')?.focus() } }, { once: true })
+  dialog.addEventListener('close', () => {
+    dialog.remove()
+    // Native focus restoration runs before this queued event. Keep any new
+    // focus the user has moved to, including a freshly reopened popover.
+    if (document.activeElement !== document.body || document.querySelector('dialog[open]')) return
+    if (prior?.isConnected && prior !== document.body) prior.focus()
+    else document.getElementById('btn-tools')?.focus()
+  }, { once: true })
   footer.append(close); dialog.append(heading, body, status, footer); document.body.append(dialog); dialog.showModal()
   const run = async (operation: () => unknown | Promise<unknown>) => {
     if (busy) return

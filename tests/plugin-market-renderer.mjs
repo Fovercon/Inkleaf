@@ -28,9 +28,10 @@ window.pluginMarketTest=(async()=>{
   registerCalloutPlugin();await bootPlugins();setupPluginCenter();openPluginCenter();await idle()
   await click('[data-view="discover"]')
   for(const id of ['inkleaf.reading-time','inkleaf.external-links']) {
-    await click('[data-action="catalog"]',card(id))
+    await click('[data-action="details"]',card(id))
+    await click('#pc-upgrade')
     assert(pluginSnapshot().find(p=>p.id===id)?.state==='registered','Install auto-enabled '+id)
-    await click('[data-action="toggle"]',card(id))
+    await click('#pc-detail [data-action="toggle"]')
     assert(pluginSnapshot().find(p=>p.id===id)?.state==='active','Actual iframe activation failed '+id)
   }
   checks.push('both official plugins install via production IPC and activate in real opaque iframes')
