@@ -234,6 +234,7 @@ app.whenReady().then(async()=>{
  await click('#right-rail-collapse')
  assert.deepEqual(await panes(),[true,false,true,false,false])
  await click('#right-rail-expand')
+ await until('document.querySelector("#backlink-list.no-relations")')
  assert.deepEqual(await panes(),[true,false,true,true,true])
  await run('__layout.getState().widths.sidebar=242;__layout.applyLayout()')
  await switchLayout('writing')
