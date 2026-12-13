@@ -9,7 +9,7 @@ const root=process.cwd(), temp=await mkdtemp(path.join(tmpdir(),'inkleaf-layout-
 try {
  await symlink(path.join(root,'node_modules'),path.join(temp,'node_modules'),'dir')
  const hooks=`\nimport {registerPostProcessor,removePostProcessor} from './pipeline';
- Object.assign(window,{__layout:{runtime,editor,getState,saveState,applyLayout,openFile,renderPreview,preview,previewScroll,outlineNav,setTheme,toggleFocusMode,registerPostProcessor,removePostProcessor,onPreviewRendered}});`
+ Object.assign(window,{__layout:{sessionIdle:()=>sessionSave,runtime,editor,getState,saveState,applyLayout,openFile,renderPreview,preview,previewScroll,outlineNav,setTheme,toggleFocusMode,registerPostProcessor,removePostProcessor,onPreviewRendered}});`
  await build({stdin:{contents:await readFile('src/renderer/src/main.ts','utf8')+hooks,resolveDir:path.join(root,'src/renderer/src'),loader:'ts'},bundle:true,platform:'browser',format:'esm',splitting:true,outdir:temp,entryNames:'renderer',loader:{'.woff2':'file','.woff':'file','.ttf':'file'},logLevel:'silent'})
  await build({entryPoints:{host:'src/main/ipc.ts',preload:'src/preload/index.ts'},bundle:true,platform:'node',format:'cjs',outdir:temp,outExtension:{'.js':'.cjs'},external:['electron','chokidar'],logLevel:'silent'})
  await writeFile(path.join(temp,'index.html'),await readFile('src/renderer/index.html'))
@@ -24,6 +24,14 @@ const run=s=>win.webContents.executeJavaScript(s).catch(e=>{throw Error(e.messag
 const until=async(s)=>{for(let i=0;i<300;i++){if(await run(s))return;await new Promise(r=>setTimeout(r,20))}throw Error('Timed out: '+s)}
 const measure=()=>run('(()=>{const rect=id=>document.getElementById(id).getBoundingClientRect().width;return {right:rect("right-panes"),doc:rect("doc-wrap"),preview:rect("preview-pane"),height:__layout.previewScroll.scrollHeight,backlinks:document.querySelectorAll(".backlink-item").length}})()')
 const launch=async()=>{const ready=new Promise(r=>ipcMain.once('app:renderer-ready',r));win=new BrowserWindow({width:1360,height:880,show:false,webPreferences:{preload:path.join(temp,'preload.cjs'),contextIsolation:true,sandbox:true,backgroundThrottling:false}});win.webContents.on('console-message',(_e,_l,m)=>console.log('LAYOUT_RENDERER',m));await win.loadFile(path.join(temp,'index.html'));await ready}
+// The renderer serializes session writes before sending them over IPC.
+// Flush both sides before simulating a restart, as a real window close does.
+const restart=async()=>{
+ await run('__layout.sessionIdle()')
+ await flushSessionWrites()
+ win.destroy()
+ await launch()
+}
 const finish=async c=>{
  code=c
  for(const w of BrowserWindow.getAllWindows())w.destroy()
@@ -92,7 +100,7 @@ app.whenReady().then(async()=>{
  await press('Tab', 9, 8)
  assert.equal(await run('document.activeElement.id'), 'btn-home')
  checks.push('all toolbar controls fit at minimum width; arrows move between actions and Tab leaves and returns')
- await flushSessionWrites();win.destroy();await launch();await until('document.querySelectorAll(".backlink-item").length===13');assert.ok((await measure()).preview>=200)
+ await restart();await until('document.querySelectorAll(".backlink-item").length===13');assert.ok((await measure()).preview>=200)
  checks.push('session restoration cannot restore a zero-width preview')
  await run('window.__completed=[];__layout.onPreviewRendered((c,p)=>__completed.push(p));window.__gate=new Promise(r=>window.__release=r);window.__seen=false;window.__slow=async(c,ctx)=>{if(ctx.filePath.endsWith("B.md")&&!__seen){__seen=true;await __gate}};__layout.registerPostProcessor(__slow,true)')
  await run('window.__pending=__layout.openFile('+JSON.stringify(other)+');void 0')
@@ -151,7 +159,7 @@ app.whenReady().then(async()=>{
  assert.equal(await run('document.querySelector('+JSON.stringify(disclosure)+').getAttribute("aria-expanded")'),'true')
  await openOutlineFile(outlineA)
  assert.equal(await run('document.querySelector('+JSON.stringify(disclosure)+').getAttribute("aria-expanded")'),'false')
- await flushSessionWrites();win.destroy();await launch()
+ await restart()
  await until('typeof __layout!=="undefined" && __layout.runtime.currentFile==='+JSON.stringify(outlineA)+' && !!document.querySelector("#outline .ol-disc")')
  assert.equal(await run('document.querySelector('+JSON.stringify(disclosure)+').getAttribute("aria-expanded")'),'false')
  checks.push('outline follows the scroller, highlights a folded ancestor and the final chapter, and remembers folds per file after restart')
@@ -230,7 +238,7 @@ app.whenReady().then(async()=>{
  await openOutlineFile(file)
  await run('__layout.previewScroll.scrollTop=780')
  await until('__layout.getState().scrollByPath[__layout.runtime.currentFile]===780')
- await flushSessionWrites();win.destroy();await launch()
+ await restart()
  win.showInactive()
  assert.deepEqual(await panes(),[false,false,true,false,false])
  assert.equal(await run('__layout.previewScroll.scrollTop'),780,'Restart should restore saved progress in the visible preview')
