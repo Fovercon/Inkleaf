@@ -1190,7 +1190,8 @@ body.focus-mode #preview:has(> .focus-active) > * { opacity: 0.32; transition: o
 body.focus-mode #preview:has(> .focus-active) > .focus-active { opacity: 1; }
 body.focus-mode .cm-scroller .cm-line { opacity: 0.45; transition: opacity 0.2s ease; }
 body.focus-mode .cm-scroller .cm-activeLine { opacity: 1; }
-body.typewriter-mode .cm-scroller { scroll-behavior: smooth; }
+/* In split mode a long editor animation would scroll the preview back after sync. */
+body.typewriter-mode #editor-pane.fill .cm-scroller { scroll-behavior: smooth; }
 
 /* ---------- right pane stack (outline + backlinks) ---------- */
 #right-panes {

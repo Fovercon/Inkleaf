@@ -1,4 +1,4 @@
-import type { PaneLayout as Layout } from './state'
+import type { LayoutMode, PaneLayout as Layout } from './state'
 import { activateLayout, snapshotLayout } from './layoutModes'
 import { element, input, toolDialog } from './toolDialog'
 import { baseName } from './util'
@@ -93,11 +93,12 @@ export function openLayouts(apply: () => void) {
   const d = toolDialog('阅读与写作布局'), name = input('布局名称')
   d.body.append(name.wrap)
   const list = element('div'); d.body.append(list)
-  const use = (mode: 'reading' | 'writing' | 'custom', layout?: Layout) => {
+  const use = (mode: LayoutMode, layout?: Layout) => {
     activateLayout(mode, layout)
     apply()
     d.status.textContent = '布局已应用'
   }
+  d.button('沉浸预设', () => use('immersive'))
   d.button('阅读预设', () => use('reading'))
   d.button('写作预设', () => use('writing'))
   const validName = () => { const n = name.field.value.trim(); if (!n || n.length>80 || ['__proto__','constructor','prototype'].includes(n)) throw new Error('请输入 1–80 字的布局名称'); return n }

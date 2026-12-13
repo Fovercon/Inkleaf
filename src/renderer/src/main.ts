@@ -135,14 +135,14 @@ function applyWorkspaceMode() {
     : undefined
   const offset = anchor ? anchor.getBoundingClientRect().top - top : 0
   preferredRail = undefined
-  positionSearchPanes(() => {
+  positionPanes(() => {
     applyLayout()
     if (anchor && previewScroll.clientHeight) {
       previewScroll.scrollTop += anchor.getBoundingClientRect().top - previewScroll.getBoundingClientRect().top - offset
     }
     applyFocusModes()
     editor.setTypewriter(getState().typewriter)
-  })
+  }, true)
 }
 
 function applyLayout() {
@@ -304,7 +304,7 @@ function rememberCurrentWorkspace() {
   })
 }
 
-type OpenLibraryOptions = { restoreSession?: boolean; deferActivation?: boolean }
+type OpenLibraryOptions = { restoreSession?: boolean; deferActivation?: boolean; forDocument?: boolean }
 function openLibrary(root: string, options?: OpenLibraryOptions): Promise<boolean> {
   return withLibraryLoading(() => serializeNavigation(() => openLibraryNow(root, options)))
 }
@@ -330,7 +330,9 @@ async function openLibraryNow(root: string, options?: OpenLibraryOptions): Promi
     const filterInput = $('#tree-filter-input') as HTMLInputElement
     filterInput.value = ''
     const state = getState()
-    if (!options?.restoreSession) {
+    // An explicit “Open library” must always reveal its tree. Loading a file
+    // from outside this library should leave the chosen layout untouched.
+    if (!options?.restoreSession && !options?.forDocument) {
       state.collapsed.sidebar = false
       preferredRail = 'left'
     }
@@ -637,7 +639,7 @@ function openFile(path: string, opts?: OpenDocumentOptions): Promise<boolean> {
       // Resolve after all prior navigation has finished. Restore background tabs
       // without briefly opening another document or moving it to the top of recents.
       const root = opts?.fromRecent ? documentRoot(path, null, recentLibraryRoots()) : null
-      const switchLibrary = () => openLibraryNow(root ?? parentDirectory(path), { deferActivation: opts?.fromRecent })
+      const switchLibrary = () => openLibraryNow(root ?? parentDirectory(path), { deferActivation: opts?.fromRecent, forDocument: true })
       const opened = libraryLoads ? await switchLibrary() : await withLibraryLoading(switchLibrary)
       if (!opened) return false
     }
@@ -674,10 +676,14 @@ async function openFileNow(path: string, opts?: OpenDocumentOptions): Promise<bo
       if (s.sidebarTab === 'recent') renderRecent()
       const next = existing ? tabs.removePath(path) : tabs.get()
       if (!editor.currentPath || editor.currentPath === path || tabs.indexOf(editor.currentPath) < 0) {
-        editor.clear()
-        runtime.currentFile = null
-        if (next && next.path !== path) return openFileNow(next.path)
-        closeFileUi()
+        // Session restore can fall back to another tab. A recent-file click
+        // targets one specific document, so leave all other tabs in the background.
+        if (!opts?.fromRecent && next && next.path !== path) {
+          editor.clear()
+          runtime.currentFile = null
+          return openFileNow(next.path)
+        }
+        closeFileUi(!!opts?.fromRecent)
       }
       showDocumentError('无法打开文件', error)
       return false
@@ -713,10 +719,16 @@ async function openFileNow(path: string, opts?: OpenDocumentOptions): Promise<bo
     fileTitle.textContent = name
     document.title = `${name} — 墨页 · Inkleaf`
     await renderPreview(previewScroll, preview, editor.getContent(), path)
+    // Home hides the document body. Mount the active panes before restoring
+    // scroll or navigating to a heading, otherwise Chromium clamps it to zero.
     const saved = restored ? sess.scrollY : getState().scrollByPath[path]
     const line = opts?.line ?? (opts?.anchor ? findHeadingLine(path, opts.anchor) : undefined)
-    if (line) jumpToLine(line)
-    else previewScroll.scrollTop = saved ?? 0
+    positionPanes(() => {
+      applyLayout()
+      renderTabs()
+      if (line) jumpToLine(line)
+      else previewScroll.scrollTop = saved ?? 0
+    }, !line)
     outline.updateActiveHeading()
     tabs.capturePath(path, editor.exportState(), previewScroll.scrollTop, editor.isDirty())
     const s = getState()
@@ -725,8 +737,6 @@ async function openFileNow(path: string, opts?: OpenDocumentOptions): Promise<bo
     if (s.sidebarTab === 'recent') renderRecent()
     updateBreadcrumb()
     void refreshBacklinks(runtime.currentFile)
-    applyLayout()
-    renderTabs()
     return true
   } catch (error) {
     showDocumentError('无法切换文档，当前编辑仍已保留', error)
@@ -937,7 +947,7 @@ function jumpToLine(line: number) {
   editor.scrollToLine(line)
 }
 
-let positionSearchPanes = (position: () => void) => position()
+let positionPanes: ReturnType<typeof setupSync> = position => position()
 
 async function openSearchResult(hit: SearchMatch, newTab = false) {
   if (!await openFile(hit.path, { newTab, line: hit.range ? undefined : hit.line })) return
@@ -953,7 +963,7 @@ async function openSearchResult(hit: SearchMatch, newTab = false) {
     }
     if (editor.currentPath !== hit.path) return
     if (view.state.doc !== doc) throw new Error('文档自搜索后已有修改，请重新搜索。')
-    positionSearchPanes(() => revealSearchResult(hit, view, preview, previewScroll, () => {
+    positionPanes(() => revealSearchResult(hit, view, preview, previewScroll, () => {
       if (getState().collapsed.editor) togglePane('editor')
     }))
   } catch (error) { showDocumentError('无法定位搜索结果', error) }
@@ -1544,7 +1554,7 @@ async function boot() {
   attachEditorResizer()
   window.addEventListener('resize', applyLayout)
 
-  positionSearchPanes = setupSync(editor, previewScroll, () => {
+  positionPanes = setupSync(editor, previewScroll, () => {
     const c = getState().collapsed
     return !c.editor && !c.preview
   })

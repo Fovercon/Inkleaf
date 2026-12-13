@@ -26,7 +26,11 @@ app.whenReady().then(async () => {
   await fs.writeFile(file, '# Note\nfirst\n')
   await fs.writeFile(path.join(app.getPath('userData'), 'session.json'), JSON.stringify({ libraryRoot: root, lastFile: file }))
   registerIpc()
-  ipcMain.removeHandler('dialog:confirm'); ipcMain.handle('dialog:confirm', () => true)
+  const confirmations = []
+  ipcMain.removeHandler('dialog:confirm'); ipcMain.handle('dialog:confirm', (_event, options) => {
+    confirmations.push(options.title)
+    return true
+  })
   ipcMain.handle('update:getState', () => ({ status: 'idle', currentVersion: 'test' }))
   ipcMain.handle('plugins:list', () => [])
   await launch()
@@ -235,6 +239,22 @@ app.whenReady().then(async () => {
   await run(`__knowledge.openLibrary(${JSON.stringify(root)})`)
   await run(`__knowledge.openFile(${JSON.stringify(other)})`)
   check('quick switch highlights relative folders and filenames separately and closes on Escape')
+  await fs.unlink(nestedFile)
+  await home()
+  const priorRecent = await run('__knowledge.getState().recent')
+  const notices = confirmations.length
+  await run(`[...document.querySelectorAll('.home-recent-item')].find(el=>el.textContent.includes('春日')).click(); __knowledge.idle()`)
+  assert.deepEqual(confirmations.slice(notices), ['无法打开文件'])
+  assert.equal(await run('__knowledge.runtime.libraryRoot'), secondRoot)
+  assert.equal(await run('__knowledge.runtime.currentFile'), null)
+  assert.equal(await run('__knowledge.editor.currentPath'), null)
+  assert.deepEqual(await run('__knowledge.tabs.paths()'), [secondFile])
+  assert.deepEqual(await run('__knowledge.getState().recent'), priorRecent.filter(p => p !== nestedFile))
+  assert.ok(await run(`document.querySelector('#library-empty.visible') && !document.querySelector('#home-recent').textContent.includes('春日')`))
+  assert.equal(await run('window.mdr.getSession().then(session=>session.showHome)'), true)
+  await run(`__knowledge.openLibrary(${JSON.stringify(root)})`)
+  await run(`__knowledge.openFile(${JSON.stringify(other)})`)
+  check('a missing recent document reports the failure and preserves other library tabs without opening them')
   const knowledgeText='---\ntags: [project/ink, project/research]\n---\n# Knowledge\n#project/ink\n`#project/ink`\n[[nested/Missing]]\n'
   await run(`__knowledge.documentTools.edit(${JSON.stringify(other)},__knowledge.editor.getContent(),${JSON.stringify(knowledgeText)})`)
   await until(`window.mdr.indexTags().then(tags=>tags.some(t=>t.tag==='project'))`)

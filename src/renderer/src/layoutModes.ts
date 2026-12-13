@@ -30,7 +30,9 @@ export function activateLayout(mode: LayoutMode, override?: PaneLayout) {
   if (mode !== state.layoutMode) state.layoutMemory[state.layoutMode] = snapshotLayout()
   const saved = mode === state.layoutMode ? snapshotLayout() : state.layoutMemory[mode]
   const layout = override ?? saved
-  const next = layout?.collapsed && layout.widths ? structuredClone(layout) : initialLayout(mode)
+  const valid = layout?.collapsed && typeof layout.collapsed === 'object' && !Array.isArray(layout.collapsed)
+    && layout.widths && typeof layout.widths === 'object' && !Array.isArray(layout.widths)
+  const next = valid ? structuredClone(layout) : initialLayout(mode)
   state.layoutMode = mode
   state.collapsed = next.collapsed
   state.widths = next.widths
@@ -43,7 +45,9 @@ export function activateLayout(mode: LayoutMode, override?: PaneLayout) {
 export function updateLayoutMenu() {
   const mode = getState().layoutMode
   const trigger = document.getElementById('btn-layout-menu')!
-  trigger.querySelector('span')!.textContent = mode === 'custom' ? '布局' : names[mode]
+  const label = trigger.querySelector('span')!
+  const text = mode === 'custom' ? '布局' : names[mode]
+  if (label.textContent !== text) label.textContent = text
   trigger.setAttribute('aria-label', '切换布局，当前为' + names[mode])
   document.querySelectorAll<HTMLButtonElement>('#layout-menu [data-layout-mode]').forEach(button => {
     button.setAttribute('aria-pressed', String(button.dataset.layoutMode === mode))
