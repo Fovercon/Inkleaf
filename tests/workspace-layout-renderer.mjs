@@ -35,11 +35,15 @@ app.whenReady().then(async()=>{
  await fs.mkdir(lib,{recursive:true});await fs.mkdir(app.getPath('userData'),{recursive:true})
  await fs.writeFile(file,'# Current A\n\n'+('A paragraph with normal content.\n\n'.repeat(180)))
  await fs.writeFile(other,'# Current B\n\nB body\n')
+ const nested=path.join(lib,'Project','Notes','Deep.md')
+ await fs.mkdir(path.dirname(nested),{recursive:true})
+ await fs.writeFile(nested,'# Deep\n\nNested note.\n')
  await fs.writeFile(path.join(app.getPath('userData'),'session.json'),JSON.stringify({libraryRoot:lib,lastFile:file}))
  registerIpc();ipcMain.handle('update:getState',()=>({status:'idle',currentVersion:'test'}));ipcMain.handle('plugins:list',()=>[])
  ipcMain.removeHandler('knowledge:relations')
  ipcMain.handle('knowledge:relations',async(_e,p)=>{
   if(mode==='delayed')await new Promise(r=>release=r)
+  if(mode==='empty')return {backlinks:[],mentions:[]}
   return {backlinks:[],mentions:Array.from({length:13},(_,i)=>({path:path.join(lib,'a-very-long-folder-name-'.repeat(14),'source-'+i+'.md'),line:1,context:'上下文'.repeat(160)+'<br>第二行\n第三行'}))}
  })
  await launch();const before=await measure();await run('__layout.previewScroll.scrollTop=500')
@@ -152,6 +156,81 @@ app.whenReady().then(async()=>{
  assert.equal(await run('document.querySelector('+JSON.stringify(disclosure)+').getAttribute("aria-expanded")'),'false')
  checks.push('outline follows the scroller, highlights a folded ancestor and the final chapter, and remembers folds per file after restart')
 
+ // Work through the real layout popover so the toolbar, focus return, and
+ // saved preferences are exercised alongside responsive and manual changes.
+ const click = selector => run('document.querySelector('+JSON.stringify(selector)+').click()')
+ const switchLayout = async name => {
+   await click('#btn-layout-menu')
+   await until('document.querySelector("#layout-menu:popover-open")')
+   await click('#layout-menu [data-layout-mode='+name+']')
+   assert.equal(await run('document.activeElement.id'),'btn-layout-menu')
+   assert.equal(await run('__layout.getState().layoutMode'),name)
+ }
+ const visible = selector => run('!!document.querySelector('+JSON.stringify(selector)+').offsetWidth')
+ const panes = () => Promise.all(['#sidebar','#editor-pane','#preview-pane','#outline-pane','#backlink-pane'].map(visible))
+ const original = await run('__layout.getState().widths')
+ mode='empty'
+ win.showInactive()
+ await switchLayout('immersive')
+ assert.deepEqual(await panes(),[false,false,true,false,false])
+ await openOutlineFile(file)
+ await until('!document.getElementById("reading-progress").hidden')
+ await run('(()=>{const s=__layout.previewScroll;s.scrollTop=(s.scrollHeight-s.clientHeight)/2})()')
+ await until('document.querySelector("#reading-progress progress").value===50')
+ await switchLayout('reading')
+ assert.deepEqual(await panes(),[true,false,true,true,false])
+ assert.ok(await run('__layout.previewScroll.scrollTop>1000'))
+ await run('__layout.previewScroll.scrollTop=__layout.previewScroll.scrollHeight')
+ await until('document.querySelector("#reading-progress progress").value===100')
+ await click('#btn-home')
+ await until('!__layout.runtime.currentFile && document.getElementById("reading-progress").hidden')
+ checks.push('progress meter tracks halfway, the final paragraph and returning home')
+ await openOutlineFile(nested)
+ assert.deepEqual(await run('[...document.querySelectorAll("#breadcrumb button")].map(b=>b.textContent)'),['Project','Notes'])
+ await click('#btn-toggle-sidebar')
+ for (const [index, folder] of [path.join(lib,'Project'),path.dirname(nested)].entries()) {
+   await run('document.querySelectorAll("#breadcrumb button")['+index+'].click()')
+   assert.equal(await run('document.querySelector(".tree-row.flash")?.dataset.path'),folder)
+ }
+ checks.push('each ancestor in the path reveals its own folder and reopens the library')
+ await click('#btn-layout-menu')
+ await click('#btn-toggle-backlink')
+ await run('document.querySelector("#layout-menu").hidePopover()')
+ await until('document.querySelector("#backlink-list.no-relations")')
+ assert.ok(await run('document.getElementById("backlink-pane").offsetHeight<=46'))
+ await click('#right-rail-collapse')
+ assert.deepEqual(await panes(),[true,false,true,false,false])
+ await click('#right-rail-expand')
+ assert.deepEqual(await panes(),[true,false,true,true,true])
+ await run('__layout.getState().widths.sidebar=242;__layout.applyLayout()')
+ await switchLayout('writing')
+ assert.deepEqual(await panes(),[false,true,true,false,false])
+ await click('#btn-toggle-outline')
+ for (const width of [760,780,900,901,1041]) {
+   win.setSize(width,650)
+   await until('innerWidth==='+width)
+   await run('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))')
+   assert.ok(await run('('+toolbarFits.toString()+')()'),'Writing toolbar clipped at '+width)
+   assert.ok((await measure()).preview>=250,'Preview squeezed at '+width)
+ }
+ win.setSize(1360,880)
+ await until('innerWidth===1360')
+ await switchLayout('reading')
+ assert.deepEqual(await panes(),[true,false,true,true,true])
+ assert.equal(await run('document.querySelector("#sidebar").offsetWidth'),242)
+ await switchLayout('custom')
+ assert.deepEqual(await run('__layout.getState().widths'),original)
+ await switchLayout('immersive')
+ await flushSessionWrites();win.destroy();await launch()
+ assert.deepEqual(await panes(),[false,false,true,false,false])
+ await switchLayout('writing')
+ assert.deepEqual(await panes(),[false,true,true,true,false])
+ await click('#btn-layout-menu')
+ await click('#layout-reset')
+ assert.deepEqual(await panes(),[false,true,true,false,false])
+ await switchLayout('custom')
+ checks.push('layout profiles retain manual changes across restart, compress empty links and fit narrow windows')
+
  const luminance = value => {
    const rgb = Array.isArray(value) ? value : value.match(/[\d.]+/g).slice(0, 3)
    const channels = rgb.map(x => Number(x) / 255)
@@ -162,11 +241,10 @@ app.whenReady().then(async()=>{
    const a = luminance(text), b = luminance(background)
    return (Math.max(a, b) + .05) / (Math.min(a, b) + .05)
  }
- // The selected swatch uses translucent backgrounds and color-mix() ink. Let Chromium
- // composite the actual colors into sRGB pixels before measuring their contrast.
- function selectedThemeColors() {
-   const panel = document.getElementById('app-settings')
-   const label = panel.querySelector('label:has(input:checked)')
+ // Composite translucent backgrounds and color-mix() ink into sRGB pixels in Chromium.
+ function visibleColors(labelSelector, panelSelector) {
+   const panel = document.querySelector(panelSelector)
+   const label = document.querySelector(labelSelector)
    const ctx = document.createElement('canvas').getContext('2d', {willReadFrequently:true})
    const paint = color => {
      ctx.fillStyle = color
@@ -177,27 +255,33 @@ app.whenReady().then(async()=>{
    const background = paint(getComputedStyle(label).backgroundColor)
    return [paint(getComputedStyle(label).color), background]
  }
+ const colors = (label, panel) => run('('+visibleColors.toString()+')('+JSON.stringify(label)+','+JSON.stringify(panel)+')')
  await run('document.getElementById("btn-settings").focus();document.getElementById("btn-settings").click()')
  await until('document.activeElement.matches("#app-settings input[name=theme]:checked")')
- for (const theme of ['light','sepia','green','dark']) {
+ for (const theme of ['light','sepia','green','xuan','mist','dark','midnight']) {
    await run('document.querySelector('+JSON.stringify('#app-settings input[value="'+theme+'"]')+').click()')
    assert.equal(await run('document.body.dataset.theme'),theme)
-   const selected = await run('('+selectedThemeColors.toString()+')()')
-   assert.ok(contrast(selected) >= 4.5, theme + ' selected theme label ' + selected)
+   assert.equal(await run('__layout.editor.dark'),theme==='dark'||theme==='midnight')
+   for (const [label,panel] of [['#app-settings label:has(input:checked)','#app-settings'],['#library-count','#sidebar'],['.status-shortcut kbd','#statusbar']]) {
+     const pair = await colors(label,panel)
+     assert.ok(contrast(pair) >= 4.5, theme + ' ' + label + ' ' + pair)
+   }
    const primary = await run('(()=>{const s=getComputedStyle(document.querySelector("#empty-open-folder"));return [s.color,s.backgroundColor]})()')
    assert.ok(contrast(primary) >= 4.5, theme + ' primary ' + primary)
    await run('__layout.editor.onDirtyChange(true)')
-   const saveColors = () => run('[getComputedStyle(document.querySelector("#save-state")).color,getComputedStyle(document.querySelector("#statusbar")).backgroundColor]')
+   const saveColors = () => colors('#save-state','#statusbar')
    const pending = await saveColors()
    await run('__layout.editor.onSaveError(new Error("disk full"))')
    const failed = await saveColors()
-   assert.notEqual(pending[0], failed[0], theme)
+   assert.notDeepEqual(pending[0], failed[0], theme)
    assert.ok(contrast(pending)>=4.5 && contrast(failed)>=4.5, theme + ' status ' + [pending,failed])
    assert.equal(await run('document.querySelector("#save-retry").hidden'),false)
    await run('__layout.editor.onDirtyChange(false)')
+   const saved = await saveColors()
+   assert.ok(contrast(saved)>=4.5, theme + ' saved ' + saved)
    assert.equal(await run('document.querySelector("#save-retry").hidden'),true)
  }
- checks.push('all four palettes keep primary and save-status text legible, with a separate retry action')
+ checks.push('all seven palettes synchronize the editor and keep library, shortcut, primary and save-status text legible')
  win.webContents.debugger.attach('1.3')
  await win.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled',{enabled:true})
  await run('document.querySelector("#app-settings input[value=auto]").click();document.querySelector("#app-settings input:checked").focus()')

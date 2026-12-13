@@ -90,7 +90,13 @@ export function registerModelPlugin(ctx: DocumentToolsContext, clearEditorSelect
     dragging = false; clearTimeout(selectionTimer)
     selectionTimer = setTimeout(() => readSelection(!!(event.target as Element).closest('#editor-pane')), 180)
   })
-  document.addEventListener('keydown', e => { if (e.key === 'Escape' && !document.querySelector('dialog[open]')) { if (popup) popup.close(); else if (toolbar) clearToolbar(); else chat?.close() } })
+  document.addEventListener('keydown', e => {
+    if (e.key !== 'Escape' || e.isComposing || e.defaultPrevented ||
+      document.querySelector('dialog[open], :popover-open, #pc-overlay.visible')) return
+    if (popup) popup.close()
+    else if (toolbar) clearToolbar()
+    else chat?.close()
+  })
   const invalidate = () => {
     if (last && (last.path !== ctx.path() || last.expected !== ctx.content())) { last = undefined; clearToolbar() }
     if (popup && popup.path !== ctx.path()) popup.close()
@@ -114,11 +120,14 @@ export function registerModelPlugin(ctx: DocumentToolsContext, clearEditorSelect
   inheritPluginOptOut('bundled.ai-reader', [TRANSLATE, CHAT])
   for (const translation of [true, false]) {
     const id = translation ? TRANSLATE : CHAT
-    registerBundledPlugin(id, { id, name: translation ? '划词翻译' : 'AI 问询', version: '1.0.0', author: 'Inkleaf', category: '阅读',
+    registerBundledPlugin(id, { id, name: translation ? '划词翻译' : 'AI 问询', version: '1.1.0', author: 'Inkleaf', category: '阅读',
       description: translation ? '选中文字，就近打开翻译浮窗；支持多语言、复制和安全替换。' : '围绕选文在右侧解释、总结与连续追问，支持 Markdown、公式和按需加载图片。',
       usage: '使用应用级“模型连接”，无需重复配置。阅读视图和编辑器均可选文，点击选文工具条。仅主动请求时发送选文；停用本插件不会移除连接或影响其他 AI 功能。',
       permissions: ['commands', 'model'], contributes: { commands: translation ? [{ id: `${id}.translate`, title: '翻译选中文字' }, { id: `${id}.settings`, title: '划词翻译设置…' }] : [{ id: `${id}.explain`, title: '解释选中文字' }, { id: `${id}.summarize`, title: '总结选中文字' }] },
-      changelog: [{ version: '1.0.0', notes: '从选文助手拆分，共用应用级模型连接。' }],
+      changelog: [
+        { version: '1.1.0', notes: translation ? '翻译浮窗跟随内容调整位置，切换目标语言后清除旧译文。' : '分开回答操作和提问输入区，生成时可直接停止。' },
+        { version: '1.0.0', notes: '从选文助手拆分，共用应用级模型连接。' },
+      ],
     }, ink => {
       sessions.set(id, () => ink.model.createSession())
       if (translation) {

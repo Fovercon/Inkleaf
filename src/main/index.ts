@@ -11,6 +11,7 @@ import { initializeUpdater } from './updater'
 import { markdownFromArguments } from './openPath'
 import { appImageTarget } from './linuxAppImage'
 import { guardDocumentWindow, reloadDocumentWindow } from './documentWindow'
+import { themes } from '../shared/themes'
 
 protocol.registerSchemesAsPrivileged([
   { scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true } },
@@ -1149,11 +1150,7 @@ function buildMenu() {
         { label: '切换大纲', accelerator: 'CmdOrCtrl+3', click: () => send('toggle-outline') },
         { label: '切换反向链接', accelerator: 'CmdOrCtrl+4', click: () => send('toggle-backlink') },
         { type: 'separator' },
-        { label: '暖白纸面', click: () => send('theme-light') },
-        { label: '羊皮纸', click: () => send('theme-sepia') },
-        { label: '护眼绿', click: () => send('theme-green') },
-        { label: '深色主题', click: () => send('theme-dark') },
-        { label: '跟随系统', click: () => send('theme-auto') },
+        { label: '界面主题', submenu: themes.map(({ id, label }) => ({ label, click: () => send('theme-' + id) })) },
         { type: 'separator' },
         { label: '放大字号', accelerator: 'CmdOrCtrl+=', click: () => send('zoom-in') },
         { label: '缩小字号', accelerator: 'CmdOrCtrl+-', click: () => send('zoom-out') },

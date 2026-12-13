@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test, type TestContext } from 'node:test'
 import { lstatSync, openSync, closeSync } from 'node:fs'
 import { createHash } from 'node:crypto'
-import { chmod, copyFile, link, mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { chmod, copyFile, link, mkdir, mkdtemp, readFile, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { execFileSync } from 'node:child_process'
 import os from 'node:os'
 import path from 'node:path'
@@ -192,7 +192,11 @@ async function cleanupFixture(t: TestContext, appImage: boolean) {
   await writeFile(downloaded, 'verified update')
   await writeFile(path.join(job, 'install-helper'), 'temporary helper')
   const writeTicket = (overrides: Record<string, unknown> = {}) => writeFile(path.join(cache, 'transaction.json'), JSON.stringify({ ...ticket, ...overrides }))
-  const writeReceipt = (state: string) => writeFile(result, JSON.stringify({ state, version, backupPath: backup }))
+  const writeReceipt = async (state: string) => {
+    // Both native helpers publish by rename. Never let the polling reader see a truncated receipt.
+    await writeFile(result + '.tmp', JSON.stringify({ state, version, backupPath: backup }))
+    await rename(result + '.tmp', result)
+  }
   await writeTicket()
   const finish = (launchNonce?: string) => finishUpdateStartup(cache, target, version, appImage, launchNonce)
   return { profile, cache, target, job, backup, ack, nonce, download, downloaded, writeReceipt, writeTicket, finish }
