@@ -6,17 +6,20 @@ export interface ModelSelection {
 }
 export function captureModelSelection(ctx: DocumentToolsContext, editorOnly = false, allowEditor = true): ModelSelection | undefined {
   const path = ctx.path(); if (!path) return
-  const expected = ctx.content(), native = window.getSelection(), preview = document.getElementById('preview')
+  const native = window.getSelection(), preview = document.getElementById('preview')
   if (!editorOnly && native?.rangeCount && !native.isCollapsed && preview?.contains(native.anchorNode) && preview.contains(native.focusNode)) {
     const text = native.toString().trim(); if (!text) return
+    const expected = ctx.content()
     const from = expected.indexOf(text), rect = native.getRangeAt(0).getBoundingClientRect()
     return { path, expected, text, from, to: from + text.length, applicable: from >= 0 && expected.indexOf(text, from + 1) < 0, rect }
   }
   if (!allowEditor || !document.getElementById('editor-pane')?.getClientRects().length) return
   const { from, to } = ctx.selection()
   if (from === to) return
+  const expected = ctx.content(), text = expected.slice(from, to)
+  if (!text.trim()) return
   const rect = ctx.selectionRect?.() ?? document.getElementById('editor-pane')!.getBoundingClientRect()
-  return { path, expected, text: expected.slice(from, to), from, to, applicable: true, rect }
+  return { path, expected, text, from, to, applicable: true, rect }
 }
 export function placeSelectionSurface(node: HTMLElement, rect: ModelSelection['rect']) {
   const margin = 12, box = node.getBoundingClientRect()

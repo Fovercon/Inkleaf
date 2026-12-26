@@ -22,6 +22,14 @@ const edit = text => run(`__features.documentTools.edit(${JSON.stringify(file)},
 const select = (from, to) => run(`__features.editor.view.dispatch({selection:{anchor:${from},head:${to}}})`)
 const cfg = (extra = {}) => ({ plantumlUrl: base, provider: 'compatible', endpoint: base + '/v1', model: 'test-model', ...extra })
 const save = input => run(`window.mdr.saveServiceSettings(${JSON.stringify(input)})`)
+// Emulate page focus without taking desktop focus.
+async function focusTestWindow() {
+  const input = window.webContents.debugger
+  input.attach('1.3')
+  await input.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true })
+  await until('document.hasFocus() && !document.hidden')
+  return input
+}
 async function launch() {
   const booted = new Promise(resolve => ipcMain.once('app:renderer-ready', resolve))
   window = new BrowserWindow({ show: false, width: 1600, height: 1000, webPreferences: { preload: path.join(temporary, 'preload.cjs'), sandbox: true, contextIsolation: true, backgroundThrottling: false } })
@@ -73,6 +81,34 @@ app.whenReady().then(async () => {
   check('Graphviz has a real local gallery preview and no service command; PlantUML gallery stays offline')
   await run(`document.querySelector('.pc-close').click()`)
   check('plugin discovery includes all new built-ins without changing the legacy remote catalog')
+  const askWithoutSelection = async () => {
+    const reads = await run(`(() => {
+      const tools = __features.documentTools, content = tools.content
+      let reads = 0
+      tools.content = () => { reads++; return content() }
+      try { document.getElementById('btn-ai-reader').click() }
+      finally { tools.content = content }
+      return reads
+    })()`)
+    assert.equal(reads, 0, 'Opening the empty guide must not read the document')
+    assert.ok(await run(`document.activeElement.matches('#ai-chat-panel') && !!document.querySelector('.model-chat-guide') &&
+      document.querySelector('#btn-ai-reader').getAttribute('aria-expanded') === 'true' &&
+      !document.querySelector('.ai-chat-panel :is(textarea, .model-source, .model-message), .selection-actions')`))
+  }
+  await askWithoutSelection()
+  await until(`document.querySelector('.ai-chat-panel .model-connection')?.textContent.includes('配置服务')`)
+  await run(`(() => {
+    const button = [...document.querySelectorAll('.ai-chat-panel button')].find(b => b.textContent === '模型连接')
+    button.focus(); button.click()
+  })()`)
+  await until(`!!document.querySelector('dialog.model-settings[open]')`)
+  await close()
+  assert.ok(await run(`document.activeElement.closest('.ai-chat-panel')?.id === 'ai-chat-panel'`))
+  await run(`document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`)
+  assert.ok(await run(`document.activeElement.id === 'btn-ai-reader' && !document.querySelector('.ai-chat-panel') &&
+    document.activeElement.getAttribute('aria-expanded') === 'false'`))
+  assert.equal(received.length, 0)
+  check('unconfigured reader opens a local guide, links model settings and restores focus on Escape')
   await run(`__features.getState().collapsed.sidebar=true;__features.getState().collapsed.editor=true;__features.getState().collapsed.outline=true;document.dispatchEvent(new CustomEvent('mdr-test-command',{detail:{id:'toggle-outline'}}));document.dispatchEvent(new CustomEvent('mdr-test-command',{detail:{id:'toggle-outline'}}))`)
   await command('reading-settings')
   assert.equal(await run(`getComputedStyle(document.querySelector('#preview')).maxWidth`), '1000px')
@@ -157,7 +193,15 @@ app.whenReady().then(async () => {
   const denied = await untrusted.webContents.executeJavaScript(`window.mdr.serviceSettings().then(()=>false,()=>true)`)
   assert.equal(denied,true); untrusted.destroy()
   check('SVG removes executable and remote content; untrusted renderer cannot access service IPC')
-  await require('./export-renderer-checks.cjs')({ run, until, click, close, edit, save, cfg, file, temporary, svg, check })
+  // X11 needs a mapped surface for :focus-within. Keep it mapped for
+  // capturePage after resizing, otherwise Chromium can wait forever for a frame.
+  window.showInactive()
+  const exportInput = await focusTestWindow()
+  try {
+    await require('./export-renderer-checks.cjs')({ run, until, click, close, edit, save, cfg, file, temporary, svg, check })
+  } finally {
+    exportInput.detach()
+  }
   mode = 'diagram-slow'
   await edit('```plantuml\n@startuml\nSlow -> Server: pending\n@enduml\n```')
   await edit('# Navigation remains available\nReady while diagram waits.\n')
@@ -247,15 +291,14 @@ app.whenReady().then(async () => {
   await closeChat(); mode='normal'; await select(0,0)
   const noSelectionCount = received.length
   const hint = '.selection-actions[role="status"]'
-  const askWithoutSelection = async () => {
-    await run(`document.getElementById('btn-ai-reader').click()`)
-    assert.ok(await run(`document.querySelector('${hint}')?.textContent.includes('请先在阅读视图或编辑器中选中文字')`))
-    assert.equal(await run(`!!document.querySelector('.ai-chat-panel')`), false)
-  }
+  await select(0, 5)
+  await run(`document.getElementById('editor-pane').dispatchEvent(new Event('pointerup'))`)
+  await until(`!!document.querySelector('.selection-actions[role="toolbar"]')`)
+  await select(0, 0) // Clear the live selection before its cached toolbar is invalidated.
   await askWithoutSelection()
   await invoke('go-home') // Same command as the keyboard shortcut, without a pointerdown.
   await until(`!__features.runtime.currentFile`)
-  assert.equal(await run(`!!document.querySelector('${hint}')`), false)
+  assert.equal(await run(`!!document.querySelector('.ai-chat-panel, body.ai-chat-open, ${hint}')`), false)
   await command('document-tools')
   const filterTools = query => run(`(() => {
     const input = document.querySelector('.tool-search input')
@@ -270,6 +313,14 @@ app.whenReady().then(async () => {
   const tools = await filterTools('')
   assert.ok(!tools.some(label => /阅读排版|模型连接|图表服务/.test(label)))
   assert.equal(await run(`document.querySelectorAll('#app-settings :is(#settings-reading, #btn-model-settings, #btn-diagram-settings)').length`), 3)
+  assert.deepEqual(await filterTools('导出PDF'), ['导出为 PDF'])
+  assert.ok(await run(`document.querySelector('[data-command="export-pdf"]').disabled`))
+  await toolKey('Enter')
+  assert.deepEqual(await filterTools('打开书库'), ['打开文件夹'])
+  assert.equal(await run(`document.querySelector('[data-command="open-folder"]').dataset.accelerator`), process.platform === 'darwin' ? '⇧⌘O' : 'Ctrl+Shift+O')
+  await invoke('document-tools')
+  assert.ok(await run(`document.activeElement.matches('.tool-search input') && document.activeElement.value === '打开书库' && document.querySelectorAll('dialog[open]').length === 1`))
+  assert.deepEqual(await filterTools('全文搜索'), ['书库搜索与替换'])
   assert.deepEqual(await filterTools('未匹配工具名'), [])
   assert.ok(await run(`document.querySelector('.tool-status').textContent.includes('未找到') && ![...document.querySelectorAll('.tool-menu h3')].some(h => h.offsetWidth)`))
   await toolKey('Enter')
@@ -286,26 +337,48 @@ app.whenReady().then(async () => {
   assert.ok(await run(`!!document.querySelector('dialog.tool-menu-dialog[open]')`))
   await toolKey('Enter')
   await until(`document.querySelector('dialog[open] h2')?.textContent === '每日笔记设置'`)
+  await invoke('document-tools')
+  assert.ok(await run(`!document.querySelector('dialog.tool-menu-dialog[open]') && document.querySelector('dialog[open] h2').textContent === '每日笔记设置'`))
   await close()
   check('tool search filters names and groups, skips disabled actions and ignores Enter while composing')
   await run(`__features.openFile(${JSON.stringify(file)})`)
+  await command('document-tools')
+  assert.deepEqual(await filterTools('切换大纲'), ['切换大纲'])
+  assert.equal(await run(`document.querySelector('[data-command="toggle-outline"]').disabled`), false)
+  assert.deepEqual(await filterTools('阅读排版'), ['阅读排版'])
+  await toolKey('Enter')
+  await until(`!!document.querySelector('dialog.reading-settings[open]')`)
+  await close()
+  check('command search keeps the active modal, shows platform shortcuts and invokes available settings')
   await askWithoutSelection()
+  await closeChat()
+  assert.equal(await run('document.activeElement.id'), 'btn-ai-reader')
+  await invoke('bundled.ai-chat.explain')
   await run(`document.querySelector('${hint} button[aria-label="关闭提示"]').click()`)
   assert.equal(await run(`!!document.querySelector('${hint}')`), false)
   await invoke('bundled.translation.translate')
   assert.ok(await run(`!!document.querySelector('${hint}')`))
   await until(`!document.querySelector('${hint}')`)
   assert.equal(received.length, noSelectionCount)
-  check('empty selection hints clear on keyboard navigation, dismissal or expiry without sending any text')
+  check('reader ignores a stale selection and clears on home while explicit selection commands retain local hints')
   await edit('# Reader\nA **bold idea** for selection.\n')
   await until(`document.querySelector('#preview p')?.textContent.includes('bold idea')`)
+  await askWithoutSelection()
   await run(`(() => {const node=document.querySelector('#preview p');const range=document.createRange();range.selectNodeContents(node);const s=getSelection();s.removeAllRanges();s.addRange(range);document.dispatchEvent(new Event('selectionchange'))})()`)
   await until(`!!document.querySelector('.selection-actions button') && document.querySelector('.selection-actions').textContent.includes('翻译')`)
+  assert.equal(received.length, noSelectionCount)
   await surfaceClick('.selection-actions','解释'); await finishChat()
+  assert.equal(received.length, noSelectionCount + 1)
+  assert.equal(await run(`!!document.querySelector('.model-chat-guide')`), false)
   assert.match(received.at(-1).body.messages[1].content,/A bold idea for selection/)
+  assert.doesNotMatch(JSON.stringify(received.at(-1).body), /# Reader/)
   assert.equal(await run(`[...document.querySelectorAll('.ai-chat-panel button')].find(b=>b.textContent==='插入选文后').disabled`),true)
+  await run(`getSelection().removeAllRanges(); document.querySelector('.model-composer textarea').value = '保留草稿'; document.getElementById('btn-ai-reader').click()`)
+  assert.equal(await run(`document.activeElement.value`), '保留草稿')
+  assert.equal(received.length, noSelectionCount + 1)
   check('reading-view selection reveals the action strip; formatted source cannot be overwritten ambiguously')
-  await closeChat(); await invoke('bundled.translation.settings'); await until(`!!document.querySelector('input[aria-label="选中即译"]')`)
+  await closeChat()
+  await invoke('bundled.translation.settings'); await until(`!!document.querySelector('input[aria-label="选中即译"]')`)
   await run(`document.querySelector('input[aria-label="选中即译"]').checked=true`); await click('保存设置'); await close()
   const beforeAuto=received.length
   await run(`document.querySelector('#preview p').dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}));const range2=document.createRange();range2.selectNodeContents(document.querySelector('#preview p'));getSelection().removeAllRanges();getSelection().addRange(range2);document.dispatchEvent(new Event('selectionchange'))`)
@@ -384,7 +457,9 @@ app.whenReady().then(async () => {
   assert.equal(await run(`document.querySelector('.tool-status').classList.contains('error')`), false)
   assert.equal(requests,requestBeforeTest+2);assert.deepEqual(await run('window.mdr.serviceSettings()'),configBeforeTest)
   check('Kroki transport and fixed non-sensitive connection test work end-to-end')
-  await close(); window.setSize(760, 700); await command('reading-settings')
+  await close(); window.setSize(760, 700)
+  await until('innerWidth > 0 && innerWidth <= 760 && !document.hidden')
+  await command('reading-settings')
   assert.ok(await run(`document.querySelector('#preview').getBoundingClientRect().right <= document.querySelector('#preview-scroll').getBoundingClientRect().right + 1`))
   await fs.mkdir(path.join(process.cwd(),'verify'), {recursive:true})
   await fs.writeFile(path.join(process.cwd(),'verify/reading-settings.png'), (await window.webContents.capturePage()).toPNG())
@@ -396,7 +471,11 @@ app.whenReady().then(async () => {
   assert.ok(await run(`(() => {const box=document.querySelector('.translation-popover').getBoundingClientRect();return box.left>=0 && box.right<=innerWidth && box.bottom<=innerHeight})()`));await closeTranslation()
   check('narrow-window chat and translation stay within the viewport and keep status controls unobscured')
 
+  await select(0, 0)
+  await askWithoutSelection()
+  assert.ok(await run(`document.querySelector('.ai-chat-panel').scrollWidth <= document.querySelector('.ai-chat-panel').clientWidth`))
   await run(`__features.openFile(${JSON.stringify(file)})`)
+  assert.equal(await run(`!!document.querySelector('.ai-chat-panel, body.ai-chat-open')`), false)
   await edit('Private selection A.\nFresh selection B.\n')
   await select(0, 19); await invoke('bundled.ai-chat.explain'); await finishChat()
   const secondRequests = []
@@ -443,6 +522,47 @@ app.whenReady().then(async () => {
   await until(`window.ink?.list().filter(p=>p.state==='active').length===5`)
   assert.equal((await run('window.mdr.serviceSettings()')).model,'test-model')
   check('legacy opt-out migrates once, explicit new opt-ins survive restart and shared settings remain intact')
+  // A trusted click enables Chromium's beforeunload prompt. Run it after
+  // the reload cases, which lack the native window's unload coordinator.
+  const input = await focusTestWindow()
+  await edit('# Reader\nA **bold idea** for selection.\n')
+  await until(`!!document.querySelector('#preview strong')`)
+  const beforeReaderClick = received.length
+  const readerButton = await run(`(() => {
+    const range = document.createRange()
+    range.selectNodeContents(document.querySelector('#preview strong'))
+    getSelection().removeAllRanges(); getSelection().addRange(range)
+    const rect = document.getElementById('btn-ai-reader').getBoundingClientRect()
+    return { x: Math.round(rect.x + rect.width / 2), y: Math.round(rect.y + rect.height / 2) }
+  })()`)
+  const clickReader = async () => {
+    for (const type of ['mousePressed', 'mouseReleased']) {
+      await input.sendCommand('Input.dispatchMouseEvent', { ...readerButton, type, button: 'left', clickCount: 1 })
+    }
+  }
+  await clickReader()
+  await finishChat()
+  assert.equal(received.length, beforeReaderClick + 1)
+  assert.match(received.at(-1).body.messages[1].content, /bold idea/)
+  assert.doesNotMatch(JSON.stringify(received.at(-1).body), /# Reader|for selection/)
+  await closeChat()
+  await run('getSelection().removeAllRanges()')
+  check('clicking the reading bar with a fresh selection sends only that excerpt')
+  await select(2, 8)
+  await run(`__features.editor.focus(); document.getElementById('btn-ai-reader').focus()`)
+  assert.deepEqual(await run('__features.editor.sourceSelection()'), {from: 2, to: 8})
+  await askWithoutSelection()
+  await closeChat()
+  assert.equal(received.length, beforeReaderClick + 1)
+  await run('__features.editor.focus()')
+  await until(`!!document.activeElement.closest('#editor-host')`)
+  await clickReader()
+  await finishChat()
+  assert.equal(received.length, beforeReaderClick + 2)
+  assert.match(received.at(-1).body.messages[1].content, /Reader/)
+  assert.doesNotMatch(JSON.stringify(received.at(-1).body), /bold idea|for selection/)
+  await closeChat()
+  check('reading bar only uses an editor selection while the editor has focus')
   console.log(`${checks} reading / diagram / model UI checks passed`)
   await flushSessionWrites(); window.destroy(); server.closeAllConnections(); server.close(); secondServer.closeAllConnections(); secondServer.close(); app.exit(0)
 }).catch(error => { console.error(error); server?.closeAllConnections(); server?.close(); secondServer?.closeAllConnections(); secondServer?.close(); app.exit(1) })

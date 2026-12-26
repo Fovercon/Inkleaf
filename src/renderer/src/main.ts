@@ -1,5 +1,6 @@
 import '../styles/app.css'
 import '../styles/preview.css'
+import '../styles/codeBlockTools.css'
 import 'katex/dist/katex.min.css'
 
 import { getState, saveState, runtime, PaneKey, ThemePref } from './state'
@@ -26,7 +27,7 @@ import { setBacklinkNav, refreshBacklinks } from './backlink'
 import { TabManager, type DocSession } from './docSession'
 import { bootPlugins, onPluginStateChange, pluginSnapshot } from './pluginRuntime'
 import { openPluginCenter, setupPluginCenter } from './pluginCenter'
-import { registerModelPlugin, openSelectionAction } from './modelReader'
+import { registerModelPlugin } from './modelReader'
 import { openServiceSettings } from './serviceSettings'
 import { registerDiagramPlugins } from './diagrams'
 import { registerCalloutPlugin } from './bundled-callout'
@@ -363,6 +364,7 @@ async function openLibraryNow(root: string, options?: OpenLibraryOptions): Promi
     saveState()
     setSidebarTab('files')
     $('#library-name').textContent = normalized.split('/').pop() || '书库'
+    $('#library-name').title = normalized
     rememberLibrary(normalized, documentCount)
     if (remembered?.tabs.length) {
       tabs.restorePaths(remembered.tabs, remembered.activeIndex)
@@ -593,6 +595,7 @@ function renderTabs() {
     tab.appendChild(close)
     bar.appendChild(tab)
   })
+  bar.querySelector('.active')?.scrollIntoView({ inline: 'nearest', block: 'nearest', behavior: 'instant' })
 }
 
 async function switchToTab(i: number): Promise<void> {
@@ -1144,6 +1147,7 @@ async function closeLibrary() {
       const filterInput = $('#tree-filter-input') as HTMLInputElement
       filterInput.value = ''
       $('#library-name').textContent = '我的书库'
+      $('#library-name').removeAttribute('title')
       libraryFailure = null
       updateLibraryFeedback()
       applyLayout()
@@ -1314,7 +1318,6 @@ function setupActions() {
   setupRailButtons('right-rail', showRightRail)
   setupRailButtons('sidebar', () => runCommand('toggle-sidebar'))
   for (const id of ['library-switch', 'empty-switch-library', 'home-switch-library']) $('#'+id).addEventListener('click', showRecentLibraries)
-  $('#btn-ai-reader').addEventListener('click', () => openSelectionAction('explain'))
   setupAppSettings()
   $('#btn-reading-settings').addEventListener('click', openReadingSettings)
   applyReadingSettings()

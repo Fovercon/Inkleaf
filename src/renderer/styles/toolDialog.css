@@ -1,0 +1,37 @@
+/* Keep the title and dismiss controls in reach when the form must scroll. */
+.knowledge-dialog[open] { display: flex; flex-direction: column; }
+.knowledge-dialog > .tool-header {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 16px;
+}
+.knowledge-dialog .tool-header h2 {
+  margin: 0;
+  font: 600 21px/1.4 var(--font-serif);
+  overflow-wrap: anywhere;
+}
+.knowledge-dialog .tool-header .tool-close {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  min-height: 0;
+  padding: 0;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-dim);
+  font: 22px/1 var(--font-ui);
+}
+.knowledge-dialog .tool-close:enabled:hover { background: var(--hover); color: var(--text); }
+.knowledge-dialog > .tool-body { min-height: 0; }
+.knowledge-dialog > .tool-actions { flex: none; }
+.knowledge-dialog > .tool-status:empty { margin: 0; }
+.knowledge-dialog :is(.tool-body, .tool-search) :is(input, select, textarea) {
+  background: var(--panel);
+}
+.knowledge-dialog .reading-paper { border-color: var(--border-strong); }

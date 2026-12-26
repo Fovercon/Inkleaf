@@ -38,8 +38,16 @@ export function setupThemePicker(container: HTMLElement) {
     const sample = document.createElement('span')
     sample.className = 'theme-swatch'
     sample.setAttribute('aria-hidden', 'true')
-    if (id === 'auto') sample.classList.add('system-swatch')
-    else {
+    if (id === 'auto') {
+      sample.classList.add('system-swatch')
+      const showSystem = () => {
+        sample.dataset.sampleTheme = mq.matches ? 'dark' : 'light'
+        sample.textContent = mq.matches ? '深色' : '浅色'
+        input.setAttribute('aria-label', label + '，当前为' + sample.textContent)
+      }
+      showSystem()
+      mq.addEventListener('change', showSystem)
+    } else {
       sample.dataset.sampleTheme = id
       sample.textContent = '文'
     }
