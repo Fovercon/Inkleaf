@@ -1,3 +1,5 @@
+import '../styles/toolDialog.css'
+
 /** Shared local tools: native dialog focus containment, explicit busy/error states. */
 export function element<K extends keyof HTMLElementTagNameMap>(tag: K, text = '', className = ''): HTMLElementTagNameMap[K] {
   const node = document.createElement(tag); node.textContent = text; node.className = className; return node
@@ -12,12 +14,18 @@ export function toolDialog(title: string, wide = false, stacked = false) {
   if (previous && !stacked) { previous.close(); previous.remove() }
   const prior = document.activeElement as HTMLElement | null
   const dialog = element('dialog', '', 'knowledge-dialog' + (wide ? ' wide' : ''))
+  const header = element('header', '', 'tool-header')
   const heading = element('h2', title), body = element('div', '', 'tool-body')
   heading.id = stacked ? 'conflict-heading' : 'tool-heading'; dialog.setAttribute('aria-labelledby', heading.id)
+  const dismiss = element('button', '×', 'tool-close')
+  dismiss.type = 'button'
+  dismiss.setAttribute('aria-label', stacked ? '稍后处理保存冲突' : '关闭' + title)
+  header.append(heading, dismiss)
   const status = element('p', '', 'tool-status'); status.setAttribute('role', 'status')
   const footer = element('div', '', 'tool-actions'), close = element('button', '关闭')
+  close.autofocus = true
   let busy = false
-  close.onclick = () => { if (!busy) dialog.close() }
+  dismiss.onclick = close.onclick = () => { if (!busy) dialog.close() }
   dialog.addEventListener('cancel', e => { if (busy) e.preventDefault() })
   dialog.addEventListener('close', () => {
     dialog.remove()
@@ -27,7 +35,22 @@ export function toolDialog(title: string, wide = false, stacked = false) {
     if (prior?.isConnected && prior !== document.body) prior.focus()
     else document.getElementById('btn-tools')?.focus()
   }, { once: true })
-  footer.append(close); dialog.append(heading, body, status, footer); document.body.append(dialog); dialog.showModal()
+  footer.append(close); dialog.append(header, body, status, footer); document.body.append(dialog); dialog.showModal()
+
+  // Callers populate the form after showModal(), sometimes in an initial run().
+  // Respect explicit focus (e.g. the tool search) and never refocus on later runs.
+  let initialFocus = true
+  function focusForm() {
+    if (!initialFocus || busy) return
+    initialFocus = false
+    if (!dialog.open || !dialog.isConnected) return
+    const active = document.activeElement
+    if (active !== close && active !== dialog && active !== document.body) return
+    const fields = body.querySelectorAll<HTMLElement>('input:enabled, select:enabled, textarea:enabled')
+    const first = [...fields].find(field => field.getClientRects().length)
+    ;(first ?? close).focus({ preventScroll: true })
+  }
+  queueMicrotask(focusForm)
   const run = async (operation: () => unknown | Promise<unknown>) => {
     if (busy) return
     busy = true; dialog.setAttribute('aria-busy', 'true')
@@ -36,7 +59,12 @@ export function toolDialog(title: string, wide = false, stacked = false) {
     const disabled = controls.map(c => c.disabled); controls.forEach(c => c.disabled = true)
     try { await operation(); if (status.textContent === '正在处理…') status.textContent = '' }
     catch (error) { status.textContent = error instanceof Error ? error.message : String(error); status.classList.add('error') }
-    finally { busy = false; dialog.removeAttribute('aria-busy'); controls.forEach((c, i) => c.disabled = disabled[i]) }
+    finally {
+      busy = false
+      dialog.removeAttribute('aria-busy')
+      controls.forEach((c, i) => c.disabled = disabled[i])
+      focusForm()
+    }
   }
   const button = (label: string, operation: () => unknown | Promise<unknown>, parent: HTMLElement = footer) => {
     const b = element('button', label); b.onclick = () => void run(operation); parent.append(b); return b

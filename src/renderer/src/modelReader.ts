@@ -3,7 +3,7 @@ import { element } from './toolDialog'
 import { captureModelSelection, placeSelectionSurface, type ModelSelection } from './modelSelection'
 import { surfaceButton as button } from './modelSurface'
 import { translationPopover } from './translation'
-import { modelChatPanel } from './modelChat'
+import { modelChatGuide, modelChatPanel } from './modelChat'
 import { onPreviewRendered } from './preview'
 import type { DocumentToolsContext } from './documentTools'
 import type { createModelSession } from './modelClient'
@@ -25,7 +25,8 @@ export function registerModelPlugin(ctx: DocumentToolsContext, clearEditorSelect
   const sessions = new Map<string, () => ReturnType<typeof createModelSession>>()
   let last: ModelSelection | undefined, toolbar: HTMLElement | undefined
   let lastAuto: ModelSelection | undefined, dragging = false
-  let popup: { close(): void; path: string } | undefined, chat: { close(): void; path: string } | undefined
+  let popup: { close(): void; path: string } | undefined
+  let chat: ReturnType<typeof modelChatPanel> | undefined
   let hintTimer: ReturnType<typeof setTimeout> | undefined
   const clearToolbar = () => {
     toolbar?.remove()
@@ -75,6 +76,29 @@ export function registerModelPlugin(ctx: DocumentToolsContext, clearEditorSelect
     button('收起', clearToolbar, node); document.body.append(node); toolbar = node; placeSelectionSurface(node, source.rect)
   }
   let selectionTimer: ReturnType<typeof setTimeout>
+  const launcher = document.getElementById('btn-ai-reader')!
+  launcher.setAttribute('aria-expanded', 'false')
+  // Keep a live preview selection through the pointer's default focus change.
+  launcher.addEventListener('pointerdown', event => {
+    if (event.button === 0 && enabled(CHAT)) event.preventDefault()
+  })
+  launcher.addEventListener('click', () => {
+    if (!enabled(CHAT)) { openPluginCenter(CHAT); return }
+    const path = ctx.path()
+    if (!path) return
+    clearTimeout(selectionTimer)
+    // A dismissed selection may still be cached for the tools menu. Only a
+    // current selection is an instruction to send text from the reading bar.
+    // CodeMirror retains ranges after focus moves into the reading pane.
+    // A background editor range must never replace a cleared preview selection.
+    const editorFocused = !!document.activeElement?.closest('#editor-host')
+    const source = captureModelSelection(ctx, false, editorFocused)
+    if (source) { showChat(source); return }
+    last = undefined; lastAuto = undefined
+    clearToolbar(); popup?.close()
+    if (chat) chat.focus()
+    else chat = modelChatGuide(path, () => { chat = undefined })
+  })
   window.mdr.onModelDestinationChanged?.(() => {
     clearTimeout(selectionTimer); dragging = false
     last = undefined; lastAuto = undefined
@@ -114,7 +138,7 @@ export function registerModelPlugin(ctx: DocumentToolsContext, clearEditorSelect
       document.querySelector('dialog[open], :popover-open, #pc-overlay.visible')) return
     if (popup) popup.close()
     else if (toolbar) clearToolbar()
-    else chat?.close()
+    else if (chat) { e.preventDefault(); chat.close(true) }
   })
   const invalidate = () => {
     if (last && (last.path !== ctx.path() || last.expected !== ctx.content())) { last = undefined; clearToolbar() }
@@ -132,12 +156,9 @@ export function registerModelPlugin(ctx: DocumentToolsContext, clearEditorSelect
     clearToolbar()
     if (!enabled(TRANSLATE)) popup?.close()
     if (!enabled(CHAT)) chat?.close()
-    const launcher = document.getElementById('btn-ai-reader')
-    if (launcher) {
-      const label = enabled(CHAT) ? 'AI 问询：解释选文与继续追问' : '在插件中心启用 AI 问询'
-      launcher.setAttribute('aria-label', label)
-      launcher.dataset.tooltip = label
-    }
+    const label = enabled(CHAT) ? 'AI 问询：打开侧栏或解释选文' : '在插件中心启用 AI 问询'
+    launcher.setAttribute('aria-label', label)
+    launcher.dataset.tooltip = label
   })
   inheritPluginOptOut('bundled.ai-reader', [TRANSLATE, CHAT])
   for (const translation of [true, false]) {

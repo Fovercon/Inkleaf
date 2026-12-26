@@ -11,7 +11,7 @@ const hints: Record<string, string> = {
   'library-new-file': '在当前书库中新建一篇文档',
   'empty-switch-library': '选择最近使用的书库',
   'home-switch-library': '选择最近使用的书库',
-  'btn-tools': '创作与知识工具：历史恢复、文档属性、搜索替换、布局、模板与每日笔记',
+  'btn-tools': '搜索工具与命令，包括历史恢复、文档属性、搜索替换与布局',
   'btn-plugins': '打开插件中心，浏览、安装和管理插件',
   'library-switch': '切换书库，或重新打开最近使用的书库',
   'sidebar-expand': '展开书库栏，浏览文件与标签',

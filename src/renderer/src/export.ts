@@ -1,5 +1,6 @@
 import { element, toolDialog } from './toolDialog'
 import { currentTheme, isDark } from './theme'
+import { clonePreviewForExport } from './codeBlockTools'
 
 const EXPORT_CSS_EXTRA = `
   html, body { display: block; height: auto; overflow: visible; margin: 0; padding: 0; }
@@ -45,7 +46,7 @@ async function toDataUrl(url: string): Promise<string | null> {
 
 export async function buildStandaloneHtml(previewEl: HTMLElement, title: string): Promise<string> {
   const theme = currentTheme()
-  const clone = previewEl.cloneNode(true) as HTMLElement
+  const clone = clonePreviewForExport(previewEl)
   const scale = document.documentElement.style.getPropertyValue('--font-scale')
   if (scale) clone.style.setProperty('--font-scale', scale)
   // The SVG is rendered with light labels in dark mode, even on white paper.

@@ -46,7 +46,7 @@
     <button id="btn-layout-menu" popovertarget="layout-menu" title="切换工作区布局" class="tb tb-labeled"><svg class="icon" aria-hidden="true"><use href="#i-layout"/></svg><span>布局</span><svg class="icon layout-chevron" aria-hidden="true"><use href="#i-chev"/></svg></button>
     <button id="btn-reading-settings" title="阅读排版：字体、行距、宽度与留白" aria-label="阅读排版" aria-haspopup="dialog" class="tb tb-labeled"><svg class="icon" aria-hidden="true"><use href="#i-typeset"/></svg>排版</button>
     <span class="tb-sep" aria-hidden="true"></span>
-    <button id="btn-tools" title="创作与知识工具" aria-label="创作与知识工具" aria-haspopup="dialog" class="tb tb-labeled"><svg class="icon" aria-hidden="true"><use href="#i-tools"/></svg>工具</button>
+    <button id="btn-tools" data-shortcut="CmdOrCtrl+Shift+J" title="创作与知识工具" aria-label="创作与知识工具" aria-haspopup="dialog" class="tb tb-labeled"><svg class="icon" aria-hidden="true"><use href="#i-tools"/></svg>工具</button>
     <button id="btn-plugins" title="插件中心" aria-label="插件中心" class="tb tb-labeled"><svg class="icon" aria-hidden="true"><use href="#i-plugins"/></svg>插件</button>
     <button id="btn-settings" title="主题、模型连接、图表服务与软件更新" aria-label="设置" popovertarget="app-settings" class="tb tb-labeled"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg>设置</button>
   </div>
@@ -167,7 +167,7 @@
     <nav id="outline" aria-label="标题导航"></nav>
   </aside>
   <aside id="backlink-pane" aria-label="反向链接">
-    <div class="pane-heading"><span>反向链接</span><span class="backlink-empty-count">0</span></div>
+    <div class="pane-heading"><span>反向链接</span><span id="backlink-count" hidden></span></div>
     <div id="backlink-list"></div>
   </aside>
   </div>

@@ -28,7 +28,7 @@ import katex from 'katex'
 import 'katex/dist/katex.min.css'
 import { sanitizePluginHtml } from ${source('externalPlugin.ts')}
 import { renderPreview, setTaskToggleHandler } from ${source('preview.ts')}
-import { registerPostProcessor, removePostProcessor } from ${source('pipeline.ts')}
+import { registerPostProcessor, removePostProcessor, registerCodeBlockProcessor, unregisterCodeBlockProcessor } from ${source('pipeline.ts')}
 import { setWikilinkNav } from ${source('wikilink.ts')}
 
 const checks = []
@@ -146,6 +146,52 @@ window.pluginDomTest = (async () => {
       assert(image.naturalWidth > 0 && image.naturalHeight > 0, 'The retained mdasset image must decode in the real browser')
     } finally { removePostProcessor(firstPost); removePostProcessor(post) }
   })
+  await check('code tools follow plugin rewrites and never adopt document controls or processed blocks', async () => {
+    const container = document.getElementById('preview'), scroller = document.getElementById('scroller')
+    const render = (text, path) => renderPreview(scroller, container, text, path)
+    const writes = []
+    let settle
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+      writeText(text) { writes.push(text); return new Promise(resolve => { settle = resolve }) },
+    } })
+    let handled
+    const transform = node => {
+      const before = node.innerHTML
+      node.innerHTML = sanitizePluginHtml(before + '<pre><code>Plugin sample</code></pre>', before)
+    }
+    registerPostProcessor(transform, true)
+    registerCodeBlockProcessor('chart', (pre, source) => {
+      handled = { source, markup: pre.outerHTML }
+      pre.replaceWith(document.createElement('figure'))
+    })
+    try {
+      await render('~~~odd-lang extra\n  first\n~~~\n\n    indented\n\n~~~chart\ndata\n~~~\n\n'
+        + '<button id="forged" class="ink-code-tools">复制</button>\n\n<pre><code data-source-line="1">Fake source</code></pre>', '/one.md')
+      const buttons = container.querySelectorAll('.ink-code-tools > button')
+      assert(buttons.length === 2 && container.querySelector('figure'), 'Only plain Markdown blocks should have tools')
+      assert(handled.source === 'data\n' && !handled.markup.includes('ink-code'), 'Plugin input contains host controls')
+      assert(container.querySelector('.ink-code-language').textContent === 'odd-lang', 'Language info included the fence metadata')
+      const indented = container.querySelector('pre[data-source-line="5"]')
+      assert(indented.textContent === 'indented\n' && indented.querySelector('code'), 'Indented source mapping changed')
+      container.querySelector('#forged').click()
+      assert(!writes.length, 'A document supplied button wrote to the clipboard')
+      const status = buttons[1].parentElement.querySelector('[role=status]')
+      buttons[1].click(); buttons[1].click()
+      assert(writes.length === 1 && writes[0] === 'indented\n', 'Duplicate copy or wrong indented source')
+      await render('~~~\nnext\n~~~', '/two.md')
+      settle(); await delay()
+      buttons[0].click()
+      const next = container.querySelector('.ink-code-tools button')
+      assert(writes.length === 1 && !status.textContent && !container.querySelector('[role=status]').textContent, 'Stale copy affected the new document')
+      navigator.clipboard.writeText = () => Promise.reject(new Error('denied'))
+      next.click(); await delay()
+      assert(container.querySelector('[role=status]').textContent.includes('手动复制') && !next.hasAttribute('aria-busy'), 'Clipboard failure must leave the code available for manual copying')
+    } finally {
+      delete navigator.clipboard
+      unregisterCodeBlockProcessor('chart')
+      removePostProcessor(transform)
+    }
+  })
   return { passed: true, checks: checks.length, names: checks }
 })().catch(error => ({ passed: false, checks: checks.length, error: String(error), stack: error.stack }))
 `
@@ -195,6 +241,18 @@ app.whenReady().then(async()=>{
   win.webContents.on('console-message',(_event,_level,message)=>console.log(message))
   await win.loadFile(process.argv[2])
   const result=await win.webContents.executeJavaScript('(async()=>{while(!window.pluginDomTest)await new Promise(resolve=>setTimeout(resolve,20));return await window.pluginDomTest})()')
+  if (result.passed) {
+    // Exercise native button activation without touching the system clipboard.
+    const run = code => win.webContents.executeJavaScript(code)
+    await run('Object.defineProperty(navigator, "clipboard", {value: {writeText:async text => {window.copied=text}}});document.querySelector("#preview .ink-code-tools button").focus()')
+    win.webContents.sendInputEvent({type:'keyDown',keyCode:'Space'})
+    win.webContents.sendInputEvent({type:'keyUp',keyCode:'Space'})
+    const copied = await run('(async()=>{for(let i=0;i<100&&!window.copied;i++)await new Promise(r=>setTimeout(r,10));return window.copied})()')
+    require('node:assert/strict').equal(copied, 'next\n')
+    const name='keyboard copies the current code block after a failed clipboard request'
+    result.names.push(name);result.checks++
+    console.log('PLUGIN_DOM_CASE PASS',name)
+  }
   clearTimeout(timer)
   console.log('PLUGIN_DOM_UI '+(result?.passed?'PASS ':'FAIL ')+JSON.stringify(result))
   finish(result?.passed?0:1)
