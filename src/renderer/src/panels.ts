@@ -19,8 +19,6 @@ export interface PanelDef {
   defaultWidth: number
   /** 与另一面板共享宽度（右栏堆叠面板）：不设自身宽度，随容器铺满 */
   sharesWidth?: string
-  /** 面板特有的布局副作用（如 sidebar 的边缘把手） */
-  onLayout?: (collapsed: boolean) => void
 }
 
 const panels = new Map<string, PanelDef>()

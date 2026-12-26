@@ -104,15 +104,10 @@ function attachEditorResizer() {
 
 /** 声明式注册内置侧栏面板，统一管理面板布局。 */
 function registerBuiltinPanels() {
-  const sidebarPanel: PanelDef = {
+  registerPanel({
     id: 'sidebar', slot: 'left', el: sidebar, resizer: $('#resizer-sidebar'),
     min: 160, max: 480, defaultWidth: 224,
-    onLayout: (c) => {
-      $('#sidebar-collapse').classList.toggle('pane-collapsed', c)
-      $('#sidebar-expand').classList.toggle('visible', c)
-    },
-  }
-  registerPanel(sidebarPanel)
+  })
   registerPanel({
     id: 'outline', slot: 'right', el: outlinePane, widthTarget: $('#right-panes'), resizer: $('#resizer-outline'),
     min: 160, max: 420, defaultWidth: 184,
@@ -178,13 +173,12 @@ function applyLayout() {
     if (p.id === 'backlink' && visibilityChanged) void refreshBacklinks(runtime.currentFile)
     // sharesWidth 面板（右栏堆叠）不设自身宽度，随容器铺满
     p.el.style.width = p.slot === 'left' && !c ? `${fit.left}px` : ''
-    p.onLayout?.(c)
     $(`#btn-toggle-${p.id}`)?.setAttribute('aria-pressed', String(!c))
   }
   $('#resizer-outline').classList.toggle('pane-collapsed', !fit.right)
   $('#resizer-sidebar').classList.toggle('pane-collapsed', !fit.left)
   $('#right-rail-expand').hidden = !!fit.right || !runtime.currentFile || s.layoutMode === 'immersive'
-  $('#sidebar-expand').hidden = s.layoutMode === 'immersive' && !!runtime.currentFile
+  $('#sidebar-expand').hidden = !!fit.left || (s.layoutMode === 'immersive' && !!runtime.currentFile)
   // with the preview hidden the editor takes over the full area
   const editorFills = collapsed('preview') && !collapsed('editor')
   editorPane.classList.toggle('fill', editorFills)
@@ -245,9 +239,21 @@ function showRightRail(show: boolean) {
   preferredRail = show ? 'right' : undefined
   saveState()
   applyLayout()
-  const target = show ? $('#right-rail-collapse') : $('#right-rail-expand')
-  if (!target.hidden) target.focus()
-  else $('#btn-toggle-outline').focus()
+}
+
+function setupRailButtons(id: string, fallback: string, toggle: (show: boolean) => void) {
+  const expand = $('#' + id + '-expand'), collapse = $('#' + id + '-collapse')
+  const activate = (show: boolean, event: MouseEvent) => {
+    toggle(show)
+    // Keyboard activation needs a new focus target. Moving it on a pointer
+    // click would immediately show the opposite action's tooltip.
+    if (event.detail > 0) return
+    const target = show ? collapse : expand
+    if (target.getClientRects().length) target.focus()
+    else $(fallback).focus()
+  }
+  expand.onclick = event => activate(true, event)
+  collapse.onclick = event => activate(false, event)
 }
 
 // ---------------- files ----------------
@@ -866,14 +872,14 @@ function renderRecent() {
 
 /** 标签面板：聚合标签 → 点击展开该标签下的文档 */
 let tagRequest = 0
-async function renderTags(selectedTag?: string) {
+async function renderTags(selectedTag?: string, restoreTag?: string) {
   const request = ++tagRequest
   const host = $('#tag-list')
   host.innerHTML = ''
   const root = runtime.libraryRoot
-  const tags = await window.mdr.indexTags().catch(() => [])
+  const tags = await window.mdr.indexTags().catch(() => null)
   if (request !== tagRequest || root !== runtime.libraryRoot) return
-  if (!tags.length) {
+  if (!tags?.length) {
     const empty = document.createElement('div')
     empty.className = 'recent-empty'
     empty.textContent = '暂无标签（在文档里写 #标签 或 frontmatter tags）'
@@ -881,23 +887,58 @@ async function renderTags(selectedTag?: string) {
     return
   }
   if (!selectedTag) {
-    const rename=element('button','批量改名','tag-back'); rename.onclick=()=>openTagRename(documentTools); host.append(rename)
-    const draw=(prefix:string,parent:HTMLElement)=>{
-      for(const {tag,count} of tags.filter(t=>(t.tag.includes('/')?t.tag.slice(0,t.tag.lastIndexOf('/')):'')===prefix).sort((a,b)=>a.tag.localeCompare(b.tag))) {
-        const hasChildren=tags.some(t=>t.tag.startsWith(tag+'/')), label=tag.split('/').pop()!
-        const item=element('button',`${label} · ${count}`,'tag-item'); item.dataset.tag=tag; item.onclick=e=>{e.preventDefault();void renderTags(tag)}
-        if(hasChildren) { const details=element('details'),summary=element('summary'); summary.append(item); details.append(summary); draw(tag,details); parent.append(details) }
-        else parent.append(item)
+    const header = element('div', '', 'tag-header')
+    const rename = element('button', '', 'tag-rename')
+    rename.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#i-edit"/></svg>批量改名'
+    rename.onclick = () => openTagRename(documentTools)
+    header.append(element('span', '全部标签'), rename)
+    host.append(header)
+
+    const children = new Map<string, typeof tags>()
+    for (const entry of tags) {
+      const prefix = entry.tag.slice(0, entry.tag.lastIndexOf('/') + 1)
+      const group = children.get(prefix)
+      if (group) group.push(entry)
+      else children.set(prefix, [entry])
+    }
+    const draw = (prefix: string, parent: HTMLElement) => {
+      const group = children.get(prefix) ?? []
+      for (const { tag, count } of group.sort((a, b) => a.tag.localeCompare(b.tag))) {
+        const item = element('button', '', 'tag-item')
+        item.dataset.tag = tag
+        item.setAttribute('aria-label', `${tag}，${count} 篇文档`)
+        const hash = element('span', '#', 'tg-hash')
+        hash.setAttribute('aria-hidden', 'true')
+        item.append(hash, element('span', tag.slice(prefix.length), 'tg-name'), element('span', String(count), 'tg-count'))
+        item.onclick = event => {
+          event.preventDefault() // Only the disclosure toggles the nested tags.
+          void renderTags(tag)
+        }
+        if (!children.has(tag + '/')) {
+          parent.append(item)
+          continue
+        }
+        const details = element('details')
+        const summary = element('summary')
+        summary.setAttribute('aria-label', `${tag} 的子标签`)
+        summary.append(item)
+        details.append(summary)
+        if (restoreTag?.startsWith(tag + '/')) details.open = true
+        draw(tag + '/', details)
+        parent.append(details)
       }
     }
-    draw('',host); return
+    draw('', host)
+    if (restoreTag && document.activeElement === document.body) {
+      host.querySelector<HTMLButtonElement>(`[data-tag="${CSS.escape(restoreTag)}"]`)?.focus()
+    }
+    return
   }
   // selected: back button + files under this tag
-  const back = document.createElement('div')
-  back.className = 'tag-back'
-  back.textContent = '‹ 全部标签'
-  back.addEventListener('click', () => void renderTags())
-  host.appendChild(back)
+  const back = element('button', '‹ 全部标签', 'tag-back')
+  back.onclick = () => void renderTags(undefined, selectedTag)
+  host.append(back)
+  if (document.activeElement === document.body) back.focus()
   const files = await window.mdr.indexFilesByTag(selectedTag).catch(() => [])
   if (request !== tagRequest || root !== runtime.libraryRoot) return
   if (!files.length) {
@@ -908,13 +949,10 @@ async function renderTags(selectedTag?: string) {
     return
   }
   for (const p of files) {
-    const item = document.createElement('div')
-    item.className = 'tagfile-item'
+    const item = element('button', '', 'tagfile-item')
     const name = p.split('/').pop() ?? p
     const dir = root && p.startsWith(root + '/') ? p.slice(root.length + 1, p.lastIndexOf('/')) : ''
-    item.innerHTML = `<div class="ri-name"></div><div class="ri-dir"></div>`
-    ;(item.querySelector('.ri-name') as HTMLElement).textContent = name
-    ;(item.querySelector('.ri-dir') as HTMLElement).textContent = dir
+    item.append(element('span', name, 'ri-name'), element('span', dir, 'ri-dir'))
     item.addEventListener('click', (e) => void openFile(p, e.metaKey || e.ctrlKey ? { newTab: true } : undefined))
     host.appendChild(item)
   }
@@ -1265,8 +1303,8 @@ function setupActions() {
   setupToolbarNavigation()
   setupLayoutMenu(applyWorkspaceMode, () => openLayouts(applyWorkspaceMode))
   $('#btn-toggle-backlink').onclick = () => togglePane('backlink')
-  $('#right-rail-collapse').onclick = () => showRightRail(false)
-  $('#right-rail-expand').onclick = () => showRightRail(true)
+  setupRailButtons('right-rail', '#btn-toggle-outline', showRightRail)
+  setupRailButtons('sidebar', '#btn-toggle-sidebar', () => runCommand('toggle-sidebar'))
   for (const id of ['library-switch', 'empty-switch-library', 'home-switch-library']) $('#'+id).addEventListener('click', showRecentLibraries)
   $('#btn-ai-reader').addEventListener('click', () => openSelectionAction('explain'))
   setupAppSettings()
@@ -1283,8 +1321,6 @@ function setupActions() {
   $('#library-open-file').addEventListener('click', () => runCommand('open-file'))
   $('#library-new-file').addEventListener('click', () => runCommand('new-file'))
   $('#btn-toggle-sidebar').addEventListener('click', () => runCommand('toggle-sidebar'))
-  $('#sidebar-collapse').addEventListener('click', () => runCommand('toggle-sidebar'))
-  $('#sidebar-expand').addEventListener('click', () => runCommand('toggle-sidebar'))
   $('#btn-toggle-editor').addEventListener('click', () => runCommand('toggle-editor'))
   $('#btn-toggle-preview').addEventListener('click', () => runCommand('toggle-preview'))
   $('#btn-toggle-outline').addEventListener('click', () => runCommand('toggle-outline'))

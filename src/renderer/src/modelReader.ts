@@ -26,12 +26,31 @@ export function registerModelPlugin(ctx: DocumentToolsContext, clearEditorSelect
   let last: ModelSelection | undefined, toolbar: HTMLElement | undefined
   let lastAuto: ModelSelection | undefined, dragging = false
   let popup: { close(): void; path: string } | undefined, chat: { close(): void; path: string } | undefined
-  const clearToolbar = () => { toolbar?.remove(); toolbar = undefined }
+  let hintTimer: ReturnType<typeof setTimeout> | undefined
+  const clearToolbar = () => {
+    toolbar?.remove()
+    toolbar = undefined
+    clearTimeout(hintTimer)
+  }
   const chosen = () => last?.path === ctx.path() && last.expected === ctx.content() ? last : captureModelSelection(ctx)
   const hint = () => {
-    clearToolbar(); const node = element('div', '请先在阅读视图或编辑器中选中文字。', 'selection-actions'); node.setAttribute('role', 'status')
-    document.body.append(node); placeSelectionSurface(node, { left: window.innerWidth / 2, top: 100, bottom: 100 }); toolbar = node
-    button('关闭', clearToolbar, node)
+    clearToolbar()
+    const node = element('div', '请先在阅读视图或编辑器中选中文字。', 'selection-actions')
+    node.setAttribute('role', 'status')
+    const close = button('×', clearToolbar, node)
+    close.setAttribute('aria-label', '关闭提示')
+    toolbar = node
+    document.body.append(node)
+    placeSelectionSurface(node, { left: (window.innerWidth - node.offsetWidth) / 2, top: 100, bottom: 100 })
+    const scheduleDismissal = () => {
+      clearTimeout(hintTimer)
+      hintTimer = setTimeout(() => {
+        if (document.activeElement !== close && !node.matches(':hover')) clearToolbar()
+      }, 3500)
+    }
+    close.onblur = scheduleDismissal
+    node.onpointerleave = scheduleDismissal
+    scheduleDismissal()
   }
   const showChat = (source: ModelSelection | undefined, action: 'explain' | 'summarize' = 'explain') => {
     if (!enabled(CHAT)) return
@@ -103,7 +122,10 @@ export function registerModelPlugin(ctx: DocumentToolsContext, clearEditorSelect
     if (chat && chat.path !== ctx.path()) chat.close()
   }
   onPreviewRendered(invalidate)
-  window.addEventListener('inkleaf-document-changed', invalidate)
+  window.addEventListener('inkleaf-document-changed', () => {
+    clearToolbar()
+    invalidate()
+  })
   window.addEventListener('resize', () => { clearToolbar(); popup?.close() })
   document.getElementById('preview-scroll')!.addEventListener('scroll', () => { clearToolbar(); popup?.close() }, { passive: true })
   onPluginStateChange(() => {
