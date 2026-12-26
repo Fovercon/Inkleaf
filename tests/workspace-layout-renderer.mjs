@@ -53,7 +53,7 @@ const finish=async c=>{
 app.whenReady().then(async()=>{
  const timer=setTimeout(()=>{console.error('LAYOUT_UI timed out');finish(1)},60000)
  await fs.mkdir(lib,{recursive:true});await fs.mkdir(app.getPath('userData'),{recursive:true})
- await fs.writeFile(file,'# Current A\n\n'+('A paragraph with normal content.\n\n'.repeat(180)))
+ await fs.writeFile(file,'# Current A\n\n'+('A paragraph with normal content.\n\n'.repeat(180))+'[Top](#current-a)\n')
  await fs.writeFile(other,'# Current B\n\nB body\n')
  const nested=path.join(lib,'Project','Notes','Deep.md')
  await fs.mkdir(path.dirname(nested),{recursive:true})
@@ -88,6 +88,17 @@ app.whenReady().then(async()=>{
  await win.webContents.debugger.sendCommand('Input.dispatchMouseEvent',{type:'mouseReleased',button:'left',buttons:0,clickCount:1,x:handle.x-60,y:handle.y})
  await until('__layout.getState().widths.outline>220').catch(async e=>{throw Error(e.message+'; drag='+JSON.stringify(await run('__drag'))+'; widths='+JSON.stringify(await measure()))});assert.ok((await measure()).right>after.right+40)
  checks.push('dragging the shared right resizer left widens the rail and preserves preview space')
+ const splitHandle=await run('(()=>{const el=document.querySelector("#resizer-editor"),r=el.getBoundingClientRect(),line=getComputedStyle(el,"::before");return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+10),width:r.width,line:line.width,color:line.backgroundColor}})()')
+ assert.ok(splitHandle.width>=5 && splitHandle.line==='1px' && splitHandle.color!=='rgba(0, 0, 0, 0)', JSON.stringify(splitHandle))
+ const editorWidth=await run('document.querySelector("#editor-pane").offsetWidth')
+ const {x,y}=splitHandle
+ for (const event of [
+   {type:'mousePressed',button:'left',buttons:1,clickCount:1,x,y},
+   {type:'mouseMoved',button:'left',buttons:1,x:x-32,y},
+   {type:'mouseReleased',button:'left',buttons:0,clickCount:1,x:x-32,y},
+ ]) await win.webContents.debugger.sendCommand('Input.dispatchMouseEvent',event)
+ await until('document.querySelector("#editor-pane").offsetWidth==='+ (editorWidth-32))
+ checks.push('the split divider is visible and keeps its full drag target through the pane headers')
  await run('__layout.getState().collapsed.outline=true;__layout.getState().collapsed.backlink=false;__layout.applyLayout()')
  assert.ok((await measure()).right>0,'Backlinks-only right rail disappeared')
  await run('__layout.getState().collapsed.outline=false;__layout.getState().widths.outline=999999;__layout.getState().widths.sidebar=999999;__layout.getState().widths.editor=999999;__layout.applyLayout();__layout.saveState()')
@@ -200,6 +211,7 @@ app.whenReady().then(async()=>{
  win.showInactive()
  await switchLayout('immersive')
  assert.deepEqual(await panes(),[false,false,true,false,false])
+ for (const id of ['#resizer-editor','#sidebar-expand','#right-rail-expand']) assert.equal(await visible(id),false)
  await openOutlineFile(file)
  await until('!document.getElementById("reading-progress").hidden')
  await run('__layout.previewScroll.scrollTop=500')
@@ -239,14 +251,36 @@ app.whenReady().then(async()=>{
  await run('__layout.getState().widths.sidebar=242;__layout.applyLayout()')
  await switchLayout('writing')
  assert.deepEqual(await panes(),[false,true,true,false,false])
+ function railControlsFit() {
+   const rect = id => document.getElementById(id).getBoundingClientRect()
+   const tabs = rect('tabbar'), left = rect('sidebar-expand'), right = rect('right-rail-expand')
+   const body = rect('doc-body')
+   return left.width >= 24 && left.right <= tabs.left && left.bottom <= body.top &&
+     (!right.width || (right.left >= tabs.right && right.bottom <= body.top))
+ }
+ assert.ok(await run('('+railControlsFit.toString()+')()'))
  await click('#btn-toggle-outline')
- for (const width of [760,780,900,901,1041]) {
+ for (const width of [760,780,820,900,901,1041]) {
    win.setSize(width,650)
    await until('innerWidth==='+width)
    await run('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))')
    assert.ok(await run('('+toolbarFits.toString()+')()'),'Writing toolbar clipped at '+width)
    assert.ok((await measure()).preview>=250,'Preview squeezed at '+width)
+   assert.ok(await run('('+railControlsFit.toString()+')()'),'A rail button overlaps the document or tabs at '+width)
+   if (width===820) {
+     await click('#sidebar-expand')
+     assert.ok(await visible('#sidebar'))
+     assert.equal(await run('document.activeElement.id'),'sidebar-collapse')
+     await click('#sidebar-collapse')
+     assert.equal(await run('document.activeElement.id'),'sidebar-expand')
+     assert.equal(await visible('#sidebar'),false)
+     await run('document.querySelector("#sidebar-expand").dispatchEvent(new MouseEvent("click",{bubbles:true,detail:1}))')
+     assert.ok(await visible('#sidebar'))
+     assert.notEqual(await run('document.activeElement.id'),'sidebar-collapse','Mouse activation should not trigger the opposite action hint')
+     await click('#sidebar-collapse')
+   }
  }
+ checks.push('rail buttons stay clear of tabs and line numbers, and transfer focus at 820px')
  win.setSize(1360,880)
  await until('innerWidth>1080')
  await switchLayout('reading')
@@ -304,8 +338,10 @@ app.whenReady().then(async()=>{
      return Array.from(ctx.getImageData(0, 0, 1, 1).data).slice(0, 3)
    }
    paint(getComputedStyle(panel).backgroundColor)
-   const background = paint(getComputedStyle(label).backgroundColor)
-   return [paint(getComputedStyle(label).color), background]
+   const style = getComputedStyle(label)
+   const background = paint(style.backgroundColor)
+   ctx.globalAlpha = Number(style.opacity)
+   return [paint(style.color), background]
  }
  const colors = (label, panel) => run('('+visibleColors.toString()+')('+JSON.stringify(label)+','+JSON.stringify(panel)+')')
  await run('document.getElementById("btn-settings").focus();document.getElementById("btn-settings").click()')
@@ -314,7 +350,13 @@ app.whenReady().then(async()=>{
    await run('document.querySelector('+JSON.stringify('#app-settings input[value="'+theme+'"]')+').click()')
    assert.equal(await run('document.body.dataset.theme'),theme)
    assert.equal(await run('__layout.editor.dark'),theme==='dark'||theme==='midnight')
-   for (const [label,panel] of [['#app-settings label:has(input:checked)','#app-settings'],['#library-count','#sidebar'],['.status-shortcut kbd','#statusbar']]) {
+   await until('!!document.querySelector("#preview a") && !!document.querySelector(".cm-lineNumbers .cm-gutterElement:not(:first-child):not(.cm-activeLineGutter)")')
+   for (const [label,panel] of [
+     ['#app-settings label:has(input:checked)','#app-settings'],['#library-count','#sidebar'],['.status-shortcut kbd','#statusbar'],
+     ['#editor-pane .pane-heading','#editor-pane'],['#editor-pane .pane-heading small','#editor-pane'],
+     ['.cm-lineNumbers .cm-gutterElement:not(:first-child):not(.cm-activeLineGutter)','#editor-pane'],
+     ['#preview a','#preview-pane'],
+   ]) {
      const pair = await colors(label,panel)
      assert.ok(contrast(pair) >= 4.5, theme + ' ' + label + ' ' + pair)
    }
@@ -333,7 +375,7 @@ app.whenReady().then(async()=>{
    assert.ok(contrast(saved)>=4.5, theme + ' saved ' + saved)
    assert.equal(await run('document.querySelector("#save-retry").hidden'),true)
  }
- checks.push('all seven palettes synchronize the editor and keep library, shortcut, primary and save-status text legible')
+ checks.push('all seven palettes keep headings, line numbers, links, library actions, shortcuts and save status legible')
  win.webContents.debugger.attach('1.3')
  await win.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled',{enabled:true})
  await run('document.querySelector("#app-settings input[value=auto]").click();document.querySelector("#app-settings input:checked").focus()')
