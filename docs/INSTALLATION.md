@@ -67,7 +67,7 @@ sudo apparmor_parser -r /etc/apparmor.d/inkleaf-appimage
 
 | 安装方式 | 更新方式 |
 | :-- | :-- |
-| macOS `.app` | 在菜单或工具栏选择「检查更新」，下载后确认安装与重启 |
+| macOS `.app` | 在应用菜单或「设置 → 检查更新」中查看新版本，下载后确认安装与重启 |
 | Linux AppImage | 在应用内更新；文件及所在目录须可由当前用户写入 |
 | Linux `.deb` | 下载新版 `.deb`，再次运行 `sudo apt install ./新版文件名.deb` |
 
