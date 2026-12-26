@@ -22,6 +22,16 @@ const edit = text => run(`__features.documentTools.edit(${JSON.stringify(file)},
 const select = (from, to) => run(`__features.editor.view.dispatch({selection:{anchor:${from},head:${to}}})`)
 const cfg = (extra = {}) => ({ plantumlUrl: base, provider: 'compatible', endpoint: base + '/v1', model: 'test-model', ...extra })
 const save = input => run(`window.mdr.saveServiceSettings(${JSON.stringify(input)})`)
+// Hidden X11 windows can report an activeElement without painting :focus-within.
+// Map the test window and emulate page focus without taking desktop focus.
+async function focusTestWindow() {
+  window.showInactive()
+  const input = window.webContents.debugger
+  input.attach('1.3')
+  await input.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true })
+  await until('document.hasFocus() && !document.hidden')
+  return input
+}
 async function launch() {
   const booted = new Promise(resolve => ipcMain.once('app:renderer-ready', resolve))
   window = new BrowserWindow({ show: false, width: 1600, height: 1000, webPreferences: { preload: path.join(temporary, 'preload.cjs'), sandbox: true, contextIsolation: true, backgroundThrottling: false } })
@@ -185,7 +195,13 @@ app.whenReady().then(async () => {
   const denied = await untrusted.webContents.executeJavaScript(`window.mdr.serviceSettings().then(()=>false,()=>true)`)
   assert.equal(denied,true); untrusted.destroy()
   check('SVG removes executable and remote content; untrusted renderer cannot access service IPC')
-  await require('./export-renderer-checks.cjs')({ run, until, click, close, edit, save, cfg, file, temporary, svg, check })
+  const exportInput = await focusTestWindow()
+  try {
+    await require('./export-renderer-checks.cjs')({ run, until, click, close, edit, save, cfg, file, temporary, svg, check })
+  } finally {
+    exportInput.detach()
+    window.hide()
+  }
   mode = 'diagram-slow'
   await edit('```plantuml\n@startuml\nSlow -> Server: pending\n@enduml\n```')
   await edit('# Navigation remains available\nReady while diagram waits.\n')
@@ -506,6 +522,7 @@ app.whenReady().then(async () => {
   check('legacy opt-out migrates once, explicit new opt-ins survive restart and shared settings remain intact')
   // A trusted click enables Chromium's beforeunload prompt. Run it after
   // the reload cases, which lack the native window's unload coordinator.
+  const input = await focusTestWindow()
   await edit('# Reader\nA **bold idea** for selection.\n')
   await until(`!!document.querySelector('#preview strong')`)
   const beforeReaderClick = received.length
@@ -516,9 +533,12 @@ app.whenReady().then(async () => {
     const rect = document.getElementById('btn-ai-reader').getBoundingClientRect()
     return { x: Math.round(rect.x + rect.width / 2), y: Math.round(rect.y + rect.height / 2) }
   })()`)
-  for (const type of ['mouseDown', 'mouseUp']) {
-    window.webContents.sendInputEvent({ ...readerButton, type, button: 'left', clickCount: 1 })
+  const clickReader = async () => {
+    for (const type of ['mousePressed', 'mouseReleased']) {
+      await input.sendCommand('Input.dispatchMouseEvent', { ...readerButton, type, button: 'left', clickCount: 1 })
+    }
   }
+  await clickReader()
   await finishChat()
   assert.equal(received.length, beforeReaderClick + 1)
   assert.match(received.at(-1).body.messages[1].content, /bold idea/)
@@ -534,9 +554,7 @@ app.whenReady().then(async () => {
   assert.equal(received.length, beforeReaderClick + 1)
   await run('__features.editor.focus()')
   await until(`!!document.activeElement.closest('#editor-host')`)
-  for (const type of ['mouseDown', 'mouseUp']) {
-    window.webContents.sendInputEvent({ ...readerButton, type, button: 'left', clickCount: 1 })
-  }
+  await clickReader()
   await finishChat()
   assert.equal(received.length, beforeReaderClick + 2)
   assert.match(received.at(-1).body.messages[1].content, /Reader/)
