@@ -30,7 +30,8 @@ function finish(value){code=value;for(const win of BrowserWindow.getAllWindows()
 app.whenReady().then(async()=>{
  const timer=setTimeout(()=>{console.error('TOOLTIPS_UI timed out');finish(1)},30000)
  const win=new BrowserWindow({width:1180,height:820,show:false,webPreferences:{sandbox:true,contextIsolation:true,nodeIntegration:false,backgroundThrottling:false}})
- await win.loadFile(process.argv[2]);win.webContents.debugger.attach('1.3');await win.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled',{enabled:true})
+ await win.loadFile(process.argv[2]);win.showInactive()
+ win.webContents.debugger.attach('1.3');await win.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled',{enabled:true})
  win.webContents.on('console-message',(_event,_level,message)=>console.log('TOOLTIP_RENDERER',message))
  const js=async code=>{
    try{return await win.webContents.executeJavaScript(code)}
@@ -42,10 +43,11 @@ app.whenReady().then(async()=>{
  await js('(async()=>{while(!window.hintsReady)await new Promise(r=>setTimeout(r,10))})()')
  const pause=ms=>new Promise(r=>setTimeout(r,ms))
  const assert=(v,m)=>{if(!v)throw Error(m)}
+ const move=async (x,y)=>win.webContents.debugger.sendCommand('Input.dispatchMouseEvent',{type:'mouseMoved',x,y})
  const moveTo=async selector=>{
+   await move(5,300)
    const p=await js('(()=>{const r=document.querySelector('+JSON.stringify(selector)+').getBoundingClientRect();return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)}})()')
-   win.webContents.sendInputEvent({type:'mouseMove',x:5,y:300});await pause(30)
-   win.webContents.sendInputEvent({type:'mouseMove',...p})
+   await move(p.x,p.y)
  }
  const hover=async selector=>{
    await moveTo(selector)
@@ -62,8 +64,11 @@ app.whenReady().then(async()=>{
    assert(await js('document.activeElement==='+button),'Missing initial focus on '+selector)
    await pause(250)
    assert((await hint())===null,'Autofocus opened a tooltip on '+selector)
+   // Verify the trusted event used by the tooltip handler. Xvfb may reset
+   // CSS :hover after the pointer has entered a native popover.
+   await js('window.receivedHover=false;'+button+'.addEventListener("pointerover",e=>{window.receivedHover=e.isTrusted},{once:true})')
    await moveTo(selector);await pause(500)
-   assert(await js(button+'.matches(":hover")'),'Pointer missed '+selector)
+   assert(await js('window.receivedHover'),'Pointer missed '+selector)
    assert((await hint())===null&&await js('!'+button+'.hasAttribute("aria-describedby")'),'Redundant tooltip on '+selector)
  }
  const checks=[]
@@ -113,7 +118,7 @@ app.whenReady().then(async()=>{
  assert((await hint())==='关闭当前对话框','Additional information did not appear')
  await js('document.getElementById("plain").title="关闭"');await pause(50)
  assert((await hint())===null&&await js('!document.getElementById("plain").hasAttribute("aria-describedby")'),'Repeated title left a stale hint')
- win.webContents.sendInputEvent({type:'mouseMove',x:5,y:300});await pause(50)
+ await move(5,300);await pause(50)
  assert(await js('document.getElementById("plain").title==="关闭"'),'Plain button lost its title on pointer exit')
  await js('document.getElementById("dynamic-action").focus()')
  await pause(200)
@@ -123,7 +128,7 @@ app.whenReady().then(async()=>{
  assert((await hint())===null,'Detached target left a stale tooltip')
  checks.push('dynamic modal buttons keep ARIA descriptions and clean up on removal')
  // Pointer must leave the prior toolbar control before returning.
- win.webContents.sendInputEvent({type:'mouseMove',x:5,y:300});await pause(30)
+ await move(5,300);await pause(30)
  await hover('#btn-tools')
  assert(await js('(()=>{const r=document.getElementById("ink-button-tooltip").getBoundingClientRect();return r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight})()'),'Hint escapes viewport')
  await fs.writeFile(path.join(process.argv[4],'button-hints-light.png'),(await win.webContents.capturePage()).toPNG())
