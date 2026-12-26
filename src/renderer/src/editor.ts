@@ -3,11 +3,22 @@ import { EditorView, keymap } from '@codemirror/view'
 import { Compartment, EditorState } from '@codemirror/state'
 import { historyField, indentMore, indentLess } from '@codemirror/commands'
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown'
+import { defaultHighlightStyle, HighlightStyle, syntaxHighlighting } from '@codemirror/language'
 import { languages } from '@codemirror/language-data'
+import { tags } from '@lezer/highlight'
 import { oneDark } from '@codemirror/theme-one-dark'
 import { autocompletion, type CompletionContext, type CompletionResult } from '@codemirror/autocomplete'
 
 const AUTOSAVE_DELAY = 2000
+
+// Limit Markdown styling to the outer language so fenced code keeps its own
+// syntax colors. Adding a highlighter replaces basicSetup's fallback.
+const markdownStyle = syntaxHighlighting(HighlightStyle.define([
+  { tag: tags.heading, class: 'cm-md-heading' },
+  { tag: tags.link, class: 'cm-md-link' },
+  { tag: tags.processingInstruction, class: 'cm-md-mark' },
+], { scope: markdownLanguage }))
+const lightSyntax = syntaxHighlighting(defaultHighlightStyle)
 
 // ---------- markdown formatting commands (Typora-style shortcuts) ----------
 
@@ -184,7 +195,8 @@ export class EditorPane {
       basicSetup,
       markdown({ base: markdownLanguage, codeLanguages: languages, addKeymap: true }),
       EditorView.lineWrapping,
-      this.themeComp.of(dark ? oneDark : []),
+      markdownStyle,
+      this.themeComp.of(dark ? oneDark : lightSyntax),
       this.mutationComp.of(EditorState.readOnly.of(this.mutationLocked)),
       EditorState.transactionFilter.of(transaction => this.mutationLocked && transaction.docChanged ? [] : transaction),
       autocompletion({ override: [this.wikilinkCompletions] }),
@@ -224,7 +236,7 @@ export class EditorPane {
 
   setDarkTheme(dark: boolean) {
     this.dark = dark
-    this.view?.dispatch({ effects: this.themeComp.reconfigure(dark ? oneDark : []) })
+    this.view?.dispatch({ effects: this.themeComp.reconfigure(dark ? oneDark : lightSyntax) })
   }
 
   /** Prevent edits while a file operation waits for the last write and changes its path. */
@@ -500,6 +512,11 @@ export class EditorPane {
   scrollToLine(n: number) {
     const v = this.view
     if (!v) return
+    if (n === 1) {
+      // Keep the editor's top padding in view as well as the first line.
+      v.scrollDOM.scrollTo({ top: 0, behavior: 'instant' })
+      return
+    }
     const line = v.state.doc.line(Math.max(1, Math.min(n, v.state.doc.lines)))
     v.dispatch({ effects: EditorView.scrollIntoView(line.from, { y: 'start', yMargin: 4 }) })
   }

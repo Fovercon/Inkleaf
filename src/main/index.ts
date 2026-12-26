@@ -1123,6 +1123,7 @@ function buildMenu() {
         { label: '新标签页打开文件…', accelerator: 'CmdOrCtrl+T', click: () => send('new-tab') },
         { label: '回到首页', accelerator: 'CmdOrCtrl+Shift+H', click: () => send('go-home') },
         { label: '在书库中搜索…', accelerator: 'CmdOrCtrl+Shift+F', click: () => send('search') },
+        { label: '搜索工具与命令…', accelerator: 'CmdOrCtrl+Shift+J', click: () => send('document-tools') },
         { label: '插件中心…', click: () => send('plugins') },
         { type: 'separator' },
         { label: '保存', accelerator: 'CmdOrCtrl+S', click: () => send('save') },

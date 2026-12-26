@@ -1,6 +1,6 @@
 {
   "name": "inkleaf",
-  "version": "0.5.9",
+  "version": "0.6.0",
   "description": "墨页 · Inkleaf — a quiet place to read and write Markdown",
   "main": "out/main.js",
   "desktopName": "inkleaf.desktop",
@@ -129,6 +129,7 @@
     "@codemirror/state": "^6.4.3",
     "@codemirror/theme-one-dark": "^6.1.2",
     "@codemirror/view": "^6.34.1",
+    "@lezer/highlight": "^1.2.5",
     "@viz-js/viz": "3.31.0",
     "@vscode/markdown-it-katex": "^1.1.1",
     "chokidar": "^3.6.0",

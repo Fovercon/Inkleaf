@@ -1,5 +1,6 @@
 import '../styles/app.css'
 import '../styles/preview.css'
+import '../styles/codeBlockTools.css'
 import 'katex/dist/katex.min.css'
 
 import { getState, saveState, runtime, PaneKey, ThemePref } from './state'
@@ -19,14 +20,14 @@ import { buildStandaloneHtml, chooseDiagramFallback } from './export'
 import { setupUpdater } from './updater'
 import { setupPlatformUi } from './platform'
 import { setupTooltips } from './tooltips'
-import { getCommand, registerCommand, runCommand } from './commands'
+import { registerCommand, runCommand } from './commands'
 import { applyFocusModes, toggleFocusMode, toggleTypewriter, setupFocusHighlight } from './focus'
 import { setWikilinkNav } from './wikilink'
 import { setBacklinkNav, refreshBacklinks } from './backlink'
 import { TabManager, type DocSession } from './docSession'
 import { bootPlugins, onPluginStateChange, pluginSnapshot } from './pluginRuntime'
 import { openPluginCenter, setupPluginCenter } from './pluginCenter'
-import { registerModelPlugin, openSelectionAction, selectionActionEnabled } from './modelReader'
+import { registerModelPlugin } from './modelReader'
 import { openServiceSettings } from './serviceSettings'
 import { registerDiagramPlugins } from './diagrams'
 import { registerCalloutPlugin } from './bundled-callout'
@@ -39,12 +40,16 @@ import { openAdvancedSearch, openTagRename } from './searchTools'
 import { revealSearchResult, verifySearchRevision } from './searchResult'
 import type { SearchMatch } from '../../shared/knowledge'
 import { applyReadingSettings, openReadingSettings } from './readingSettings'
-import { toolDialog, element } from './toolDialog'
+import { openDocumentTools } from './toolMenu'
+import { element } from './toolDialog'
 import { registerPanel, listPanels, getPanel, attachPanelResizers, fitWorkspace, type PanelDef, type PanelSlot } from './panels'
-import { setupLayoutMenu, updateLayoutMenu } from './layoutModes'
+import { setupImmersiveReading } from './immersive'
+import { activateLayout, setupLayoutMenu, updateLayoutMenu } from './layoutModes'
 
 const $ = (s: string) => document.querySelector<HTMLElement>(s)!
 
+const toolbar = $('#toolbar')
+const toolbarButtons = [...toolbar.querySelectorAll('button')]
 const sidebar = $('#sidebar')
 const editorPane = $('#editor-pane')
 const previewPane = $('#preview-pane')
@@ -59,6 +64,10 @@ const saveStateEl = $('#save-state')
 const emptyState = $('#empty-state')
 const fileTitle = $('#file-title')
 
+const setImmersive = setupImmersiveReading(previewScroll, () => {
+  activateLayout('reading')
+  applyWorkspaceMode()
+})
 const editor = new EditorPane()
 const tree = new FileTree(treeHost)
 const tabs = new TabManager()
@@ -104,15 +113,10 @@ function attachEditorResizer() {
 
 /** 声明式注册内置侧栏面板，统一管理面板布局。 */
 function registerBuiltinPanels() {
-  const sidebarPanel: PanelDef = {
+  registerPanel({
     id: 'sidebar', slot: 'left', el: sidebar, resizer: $('#resizer-sidebar'),
     min: 160, max: 480, defaultWidth: 224,
-    onLayout: (c) => {
-      $('#sidebar-collapse').classList.toggle('pane-collapsed', c)
-      $('#sidebar-expand').classList.toggle('visible', c)
-    },
-  }
-  registerPanel(sidebarPanel)
+  })
   registerPanel({
     id: 'outline', slot: 'right', el: outlinePane, widthTarget: $('#right-panes'), resizer: $('#resizer-outline'),
     min: 160, max: 420, defaultWidth: 184,
@@ -178,13 +182,15 @@ function applyLayout() {
     if (p.id === 'backlink' && visibilityChanged) void refreshBacklinks(runtime.currentFile)
     // sharesWidth 面板（右栏堆叠）不设自身宽度，随容器铺满
     p.el.style.width = p.slot === 'left' && !c ? `${fit.left}px` : ''
-    p.onLayout?.(c)
     $(`#btn-toggle-${p.id}`)?.setAttribute('aria-pressed', String(!c))
   }
   $('#resizer-outline').classList.toggle('pane-collapsed', !fit.right)
   $('#resizer-sidebar').classList.toggle('pane-collapsed', !fit.left)
-  $('#right-rail-expand').hidden = !!fit.right || !runtime.currentFile || s.layoutMode === 'immersive'
-  $('#sidebar-expand').hidden = s.layoutMode === 'immersive' && !!runtime.currentFile
+  const immersive = s.layoutMode === 'immersive' && !!runtime.currentFile && collapsed('editor')
+    && !collapsed('preview') && !fit.left && !fit.right && !document.body.classList.contains('ai-chat-open')
+  setImmersive(immersive)
+  $('#right-rail-expand').hidden = !!fit.right || !runtime.currentFile || immersive
+  $('#sidebar-expand').hidden = !!fit.left || immersive
   // with the preview hidden the editor takes over the full area
   const editorFills = collapsed('preview') && !collapsed('editor')
   editorPane.classList.toggle('fill', editorFills)
@@ -193,7 +199,10 @@ function applyLayout() {
   $('#resizer-editor').classList.toggle('pane-collapsed', collapsed('editor') || collapsed('preview'))
   $('#btn-toggle-editor').setAttribute('aria-pressed', String(!collapsed('editor')))
   $('#btn-toggle-preview').setAttribute('aria-pressed', String(!collapsed('preview')))
-  emptyState.classList.toggle('visible', !runtime.currentFile && !runtime.libraryRoot)
+  const welcome = !runtime.currentFile && !runtime.libraryRoot
+  emptyState.classList.toggle('visible', welcome)
+  $('#workspace').inert = welcome
+  updateToolbar()
   $('#library-empty').classList.toggle('visible', !runtime.currentFile && !!runtime.libraryRoot)
   if (!runtime.currentFile) renderHome()
 }
@@ -245,9 +254,21 @@ function showRightRail(show: boolean) {
   preferredRail = show ? 'right' : undefined
   saveState()
   applyLayout()
-  const target = show ? $('#right-rail-collapse') : $('#right-rail-expand')
-  if (!target.hidden) target.focus()
-  else $('#btn-toggle-outline').focus()
+}
+
+function setupRailButtons(id: string, toggle: (show: boolean) => void) {
+  const expand = $('#' + id + '-expand'), collapse = $('#' + id + '-collapse')
+  const activate = (show: boolean, event: MouseEvent) => {
+    toggle(show)
+    // Keyboard activation needs a new focus target. Moving it on a pointer
+    // click would immediately show the opposite action's tooltip.
+    if (event.detail > 0) return
+    const target = show ? collapse : expand
+    if (target.getClientRects().length) target.focus()
+    else $('#btn-layout-menu').focus()
+  }
+  expand.onclick = event => activate(true, event)
+  collapse.onclick = event => activate(false, event)
 }
 
 // ---------------- files ----------------
@@ -343,6 +364,7 @@ async function openLibraryNow(root: string, options?: OpenLibraryOptions): Promi
     saveState()
     setSidebarTab('files')
     $('#library-name').textContent = normalized.split('/').pop() || '书库'
+    $('#library-name').title = normalized
     rememberLibrary(normalized, documentCount)
     if (remembered?.tabs.length) {
       tabs.restorePaths(remembered.tabs, remembered.activeIndex)
@@ -471,7 +493,16 @@ async function captureCurrentDocument(): Promise<void> {
   }
   const path = editor.currentPath
   if (!path) return
-  tabs.capturePath(path, editor.exportState(), previewScroll.scrollTop, editor.isDirty())
+  // Navigation can cancel the pending scroll save, even before the first
+  // scroll event. A hidden preview has no trustworthy scroll position.
+  const positions = getState().scrollByPath
+  const visible = path === runtime.currentFile && previewScroll.clientHeight > 0
+  const top = visible ? previewScroll.scrollTop : positions[path] ?? 0
+  if (visible && positions[path] !== top) {
+    positions[path] = top
+    saveState()
+  }
+  tabs.capturePath(path, editor.exportState(), top, editor.isDirty())
   const session = tabs.get(tabs.indexOf(path))
   if (session && !editor.isDirty()) session.diskContent = editor.getContent()
 }
@@ -564,6 +595,7 @@ function renderTabs() {
     tab.appendChild(close)
     bar.appendChild(tab)
   })
+  bar.querySelector('.active')?.scrollIntoView({ inline: 'nearest', block: 'nearest', behavior: 'instant' })
 }
 
 async function switchToTab(i: number): Promise<void> {
@@ -866,14 +898,14 @@ function renderRecent() {
 
 /** 标签面板：聚合标签 → 点击展开该标签下的文档 */
 let tagRequest = 0
-async function renderTags(selectedTag?: string) {
+async function renderTags(selectedTag?: string, restoreTag?: string) {
   const request = ++tagRequest
   const host = $('#tag-list')
   host.innerHTML = ''
   const root = runtime.libraryRoot
-  const tags = await window.mdr.indexTags().catch(() => [])
+  const tags = await window.mdr.indexTags().catch(() => null)
   if (request !== tagRequest || root !== runtime.libraryRoot) return
-  if (!tags.length) {
+  if (!tags?.length) {
     const empty = document.createElement('div')
     empty.className = 'recent-empty'
     empty.textContent = '暂无标签（在文档里写 #标签 或 frontmatter tags）'
@@ -881,23 +913,58 @@ async function renderTags(selectedTag?: string) {
     return
   }
   if (!selectedTag) {
-    const rename=element('button','批量改名','tag-back'); rename.onclick=()=>openTagRename(documentTools); host.append(rename)
-    const draw=(prefix:string,parent:HTMLElement)=>{
-      for(const {tag,count} of tags.filter(t=>(t.tag.includes('/')?t.tag.slice(0,t.tag.lastIndexOf('/')):'')===prefix).sort((a,b)=>a.tag.localeCompare(b.tag))) {
-        const hasChildren=tags.some(t=>t.tag.startsWith(tag+'/')), label=tag.split('/').pop()!
-        const item=element('button',`${label} · ${count}`,'tag-item'); item.dataset.tag=tag; item.onclick=e=>{e.preventDefault();void renderTags(tag)}
-        if(hasChildren) { const details=element('details'),summary=element('summary'); summary.append(item); details.append(summary); draw(tag,details); parent.append(details) }
-        else parent.append(item)
+    const header = element('div', '', 'tag-header')
+    const rename = element('button', '', 'tag-rename')
+    rename.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#i-edit"/></svg>批量改名'
+    rename.onclick = () => openTagRename(documentTools)
+    header.append(element('span', '全部标签'), rename)
+    host.append(header)
+
+    const children = new Map<string, typeof tags>()
+    for (const entry of tags) {
+      const prefix = entry.tag.slice(0, entry.tag.lastIndexOf('/') + 1)
+      const group = children.get(prefix)
+      if (group) group.push(entry)
+      else children.set(prefix, [entry])
+    }
+    const draw = (prefix: string, parent: HTMLElement) => {
+      const group = children.get(prefix) ?? []
+      for (const { tag, count } of group.sort((a, b) => a.tag.localeCompare(b.tag))) {
+        const item = element('button', '', 'tag-item')
+        item.dataset.tag = tag
+        item.setAttribute('aria-label', `${tag}，${count} 篇文档`)
+        const hash = element('span', '#', 'tg-hash')
+        hash.setAttribute('aria-hidden', 'true')
+        item.append(hash, element('span', tag.slice(prefix.length), 'tg-name'), element('span', String(count), 'tg-count'))
+        item.onclick = event => {
+          event.preventDefault() // Only the disclosure toggles the nested tags.
+          void renderTags(tag)
+        }
+        if (!children.has(tag + '/')) {
+          parent.append(item)
+          continue
+        }
+        const details = element('details')
+        const summary = element('summary')
+        summary.setAttribute('aria-label', `${tag} 的子标签`)
+        summary.append(item)
+        details.append(summary)
+        if (restoreTag?.startsWith(tag + '/')) details.open = true
+        draw(tag + '/', details)
+        parent.append(details)
       }
     }
-    draw('',host); return
+    draw('', host)
+    if (restoreTag && document.activeElement === document.body) {
+      host.querySelector<HTMLButtonElement>(`[data-tag="${CSS.escape(restoreTag)}"]`)?.focus()
+    }
+    return
   }
   // selected: back button + files under this tag
-  const back = document.createElement('div')
-  back.className = 'tag-back'
-  back.textContent = '‹ 全部标签'
-  back.addEventListener('click', () => void renderTags())
-  host.appendChild(back)
+  const back = element('button', '‹ 全部标签', 'tag-back')
+  back.onclick = () => void renderTags(undefined, selectedTag)
+  host.append(back)
+  if (document.activeElement === document.body) back.focus()
   const files = await window.mdr.indexFilesByTag(selectedTag).catch(() => [])
   if (request !== tagRequest || root !== runtime.libraryRoot) return
   if (!files.length) {
@@ -908,13 +975,10 @@ async function renderTags(selectedTag?: string) {
     return
   }
   for (const p of files) {
-    const item = document.createElement('div')
-    item.className = 'tagfile-item'
+    const item = element('button', '', 'tagfile-item')
     const name = p.split('/').pop() ?? p
     const dir = root && p.startsWith(root + '/') ? p.slice(root.length + 1, p.lastIndexOf('/')) : ''
-    item.innerHTML = `<div class="ri-name"></div><div class="ri-dir"></div>`
-    ;(item.querySelector('.ri-name') as HTMLElement).textContent = name
-    ;(item.querySelector('.ri-dir') as HTMLElement).textContent = dir
+    item.append(element('span', name, 'ri-name'), element('span', dir, 'ri-dir'))
     item.addEventListener('click', (e) => void openFile(p, e.metaKey || e.ctrlKey ? { newTab: true } : undefined))
     host.appendChild(item)
   }
@@ -1083,6 +1147,7 @@ async function closeLibrary() {
       const filterInput = $('#tree-filter-input') as HTMLInputElement
       filterInput.value = ''
       $('#library-name').textContent = '我的书库'
+      $('#library-name').removeAttribute('title')
       libraryFailure = null
       updateLibraryFeedback()
       applyLayout()
@@ -1118,39 +1183,6 @@ const documentTools: DocumentToolsContext = {
       return result
     } finally { editor.setMutationLocked(false) }
   }),
-}
-function openDocumentTools() {
-  const d = toolDialog('创作与知识工具')
-  d.body.classList.add('tool-menu')
-  function section(title: string) {
-    const group = element('section')
-    group.append(element('h3', title))
-    d.body.append(group)
-    return group
-  }
-  function commands(title: string, ids: string[]) {
-    const group = section(title)
-    for (const id of ids) {
-      const command = getCommand(id)
-      if (!command) continue
-      const label = command.title.replace(/…$/, '')
-      const button = d.button(label, () => { d.dialog.close(); runCommand(id) }, group)
-      button.disabled = command.when ? !command.when() : false
-    }
-  }
-  commands('文档与写作', ['document-history', 'document-properties', 'templates', 'daily-note', 'insert-toc', 'edit-table', 'edit-image', 'edit-link'])
-  commands('书库与工作区', ['advanced-search', 'rename-tag', 'recent-libraries', 'workspace-layouts'])
-  const selections = section('选文工具')
-  const selectionButtons = [
-    ['explain', '解释选中文字', '启用 AI 问询…'],
-    ['translate', '翻译选中文字', '启用划词翻译…'],
-    ['summarize', '总结选中文字', ''],
-  ] as const
-  for (const [action, activeLabel, inactiveLabel] of selectionButtons) {
-    const label = selectionActionEnabled(action) ? activeLabel : inactiveLabel
-    if (label) d.button(label, () => { d.dialog.close(); openSelectionAction(action) }, selections)
-  }
-  commands('设置', ['reading-settings', 'daily-settings', 'model-settings', 'diagram-settings'])
 }
 
 function registerBuiltinCommands() {
@@ -1234,19 +1266,37 @@ function setupAppSettings() {
   $('#btn-diagram-settings').onclick = () => open(() => openServiceSettings('diagram'))
 }
 
-function setupToolbarNavigation() {
-  const toolbar = $('#toolbar')
-  const buttons = [...toolbar.querySelectorAll('button')]
-  const setTabStop = (current: HTMLButtonElement) => {
-    for (const button of buttons) button.tabIndex = button === current ? 0 : -1
+function setTabStop(current: HTMLButtonElement | undefined) {
+  for (const button of toolbarButtons) button.tabIndex = button === current ? 0 : -1
+}
+
+function updateToolbar() {
+  const hasDocument = !!runtime.currentFile
+  const view = hasDocument ? 'document' : runtime.libraryRoot ? 'library' : 'welcome'
+  if (toolbar.dataset.view === view) return
+  toolbar.dataset.view = view
+  for (const id of ['btn-home', 'btn-file-menu', 'btn-layout-menu', 'btn-reading-settings']) {
+    $('#' + id).hidden = !hasDocument
   }
-  setTabStop(buttons[0])
+  $('#btn-tools').hidden = view === 'welcome'
+  $('#toolbar .tb-sep').hidden = !hasDocument
+  $('#settings-reading').hidden = hasDocument
+  if (!hasDocument) {
+    for (const menu of document.querySelectorAll<HTMLElement>('#file-menu:popover-open, #layout-menu:popover-open')) menu.hidePopover()
+  }
+  // Keep one tab stop even when the previously selected action disappears.
+  const visible = toolbarButtons.filter(button => !button.hidden)
+  setTabStop(visible.find(button => button === document.activeElement) ?? visible[0])
+}
+
+function setupToolbarNavigation() {
+  updateToolbar()
   toolbar.addEventListener('focusin', event => {
     if (event.target instanceof HTMLButtonElement) setTabStop(event.target)
   })
   toolbar.addEventListener('keydown', event => {
     if (!(event.target instanceof HTMLButtonElement) || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
-    const enabled = buttons.filter(button => !button.disabled && button.getClientRects().length)
+    const enabled = toolbarButtons.filter(button => !button.disabled && button.getClientRects().length)
     let index = enabled.indexOf(event.target)
     if (index === -1) return
     switch (event.key) {
@@ -1265,10 +1315,9 @@ function setupActions() {
   setupToolbarNavigation()
   setupLayoutMenu(applyWorkspaceMode, () => openLayouts(applyWorkspaceMode))
   $('#btn-toggle-backlink').onclick = () => togglePane('backlink')
-  $('#right-rail-collapse').onclick = () => showRightRail(false)
-  $('#right-rail-expand').onclick = () => showRightRail(true)
+  setupRailButtons('right-rail', showRightRail)
+  setupRailButtons('sidebar', () => runCommand('toggle-sidebar'))
   for (const id of ['library-switch', 'empty-switch-library', 'home-switch-library']) $('#'+id).addEventListener('click', showRecentLibraries)
-  $('#btn-ai-reader').addEventListener('click', () => openSelectionAction('explain'))
   setupAppSettings()
   $('#btn-reading-settings').addEventListener('click', openReadingSettings)
   applyReadingSettings()
@@ -1283,8 +1332,6 @@ function setupActions() {
   $('#library-open-file').addEventListener('click', () => runCommand('open-file'))
   $('#library-new-file').addEventListener('click', () => runCommand('new-file'))
   $('#btn-toggle-sidebar').addEventListener('click', () => runCommand('toggle-sidebar'))
-  $('#sidebar-collapse').addEventListener('click', () => runCommand('toggle-sidebar'))
-  $('#sidebar-expand').addEventListener('click', () => runCommand('toggle-sidebar'))
   $('#btn-toggle-editor').addEventListener('click', () => runCommand('toggle-editor'))
   $('#btn-toggle-preview').addEventListener('click', () => runCommand('toggle-preview'))
   $('#btn-toggle-outline').addEventListener('click', () => runCommand('toggle-outline'))

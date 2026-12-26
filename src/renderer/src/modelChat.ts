@@ -7,23 +7,68 @@ import { formatShortcut } from './platform'
 import { surfaceButton as button, modelConnectionLabel, copyModelText } from './modelSurface'
 import type { DocumentToolsContext } from './documentTools'
 import type { ModelMessage } from '../../shared/services'
+import '../styles/modelChat.css'
 
-export function modelChatPanel(ctx: DocumentToolsContext, source: ModelSelection, action: 'explain' | 'summarize', onClose: () => void, task = createModelSession()) {
+function chatSurface(path: string, onClose: () => void) {
+  const launcher = document.getElementById('btn-ai-reader')!
   const node = element('aside', '', 'ai-chat-panel'); node.id = 'ai-chat-panel'; node.setAttribute('aria-label', 'AI 问询侧栏')
-  let disposed = false, pending = false, history: ModelMessage[] = [], lastOutput = '', lastSuccess = false, applying = false
-  let renderTimer: ReturnType<typeof setTimeout> | undefined
+  node.tabIndex = -1
   const header = element('header', '', 'model-surface-header')
   header.append(element('strong', 'AI 问询'))
+  const info = element('p', '', 'model-connection'), off = modelConnectionLabel(info)
+  const close = (restoreFocus = false) => {
+    if (!node.isConnected) return
+    off()
+    node.remove()
+    launcher.setAttribute('aria-expanded', 'false')
+    launcher.removeAttribute('aria-controls')
+    document.body.classList.remove('ai-chat-open')
+    onClose()
+    window.dispatchEvent(new Event('resize'))
+    if (restoreFocus) launcher.focus({ preventScroll: true })
+  }
+  const show = (...content: HTMLElement[]) => {
+    button('模型连接', () => openServiceSettings('model'), header)
+    button('关闭', () => close(true), header)
+    node.append(header, info, ...content)
+    document.body.append(node)
+    launcher.setAttribute('aria-expanded', 'true')
+    launcher.setAttribute('aria-controls', node.id)
+    document.body.classList.add('ai-chat-open')
+    window.dispatchEvent(new Event('resize'))
+  }
+  const focus = () => (node.querySelector<HTMLTextAreaElement>('textarea:enabled') ?? node).focus({ preventScroll: true })
+  return { node, header, show, handle: { path, close, focus } }
+}
+
+/** The guide only needs a document identity. It has no model session or document text. */
+export function modelChatGuide(path: string, onClose: () => void) {
+  const { node, show, handle } = chatSurface(path, onClose)
+  const guide = element('div', '', 'model-chat-guide')
+  guide.id = 'model-chat-guide'
+  guide.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#i-chat"/></svg>'
+  guide.append(element('h2', '选一段文字开始问询'), element('p', '在阅读视图或编辑器中选中文字，点击「解释」或「总结」，就能在这里继续追问。'))
+  node.setAttribute('aria-describedby', guide.id)
+  show(guide, element('small', '只发送你选中的文字和本次对话。', 'model-disclosure'))
+  handle.focus()
+  return handle
+}
+
+export function modelChatPanel(ctx: DocumentToolsContext, source: ModelSelection, action: 'explain' | 'summarize', onClose: () => void, task = createModelSession()) {
+  let disposed = false, pending = false, history: ModelMessage[] = [], lastOutput = '', lastSuccess = false, applying = false
+  let renderTimer: ReturnType<typeof setTimeout> | undefined
+  const { header, show, handle } = chatSurface(source.path, () => {
+    disposed = true
+    task.dispose()
+    clearTimeout(renderTimer)
+    onClose()
+  })
   const fresh = button('新对话', () => {
     if (pending || applying) return
     history = []; lastOutput = ''; lastSuccess = false; messages.replaceChildren()
     status.textContent = '已清空对话，引用选文保持不变。'
     update(); question.focus()
   }, header)
-  button('模型连接', () => openServiceSettings('model'), header)
-  const close = () => { if (disposed) return; disposed = true; task.dispose(); off(); clearTimeout(renderTimer); node.remove(); document.body.classList.remove('ai-chat-open'); window.dispatchEvent(new Event('resize')); onClose() }
-  button('关闭', close, header)
-  const info = element('p', '', 'model-connection'), off = modelConnectionLabel(info)
   const quote = element('details', '', 'model-source'); quote.append(element('summary', `引用选文 · ${source.text.length} 字 · ${source.path.split('/').pop()}`), element('blockquote', source.text))
   const messages = element('div', '', 'model-messages'); messages.setAttribute('role', 'log'); messages.setAttribute('aria-label', '问询对话')
   const composer = element('div', '', 'model-composer'), question = element('textarea')
@@ -39,8 +84,8 @@ export function modelChatPanel(ctx: DocumentToolsContext, source: ModelSelection
   send.className = 'model-primary'
   send.setAttribute('aria-keyshortcuts', window.mdr.platform === 'darwin' ? 'Meta+Enter' : 'Control+Enter')
   const disclosure = element('small', '只发送选文和本次对话，图片需点击加载。', 'model-disclosure')
-  composer.append(question, actions, status); node.append(header, info, quote, messages, tools, composer, disclosure)
-  document.body.append(node); document.body.classList.add('ai-chat-open'); window.dispatchEvent(new Event('resize'))
+  composer.append(question, actions, status)
+  show(quote, messages, tools, composer, disclosure)
   const update = () => {
     send.hidden = pending; stop.hidden = !pending; hint.hidden = pending
     tools.hidden = pending || !lastOutput
@@ -59,7 +104,7 @@ export function modelChatPanel(ctx: DocumentToolsContext, source: ModelSelection
   }
   const ask = async () => {
     if (pending || applying || !question.value.trim() || source.text.length > 20000) return
-    if (ctx.path() !== source.path) { close(); return }
+    if (ctx.path() !== source.path) { handle.close(); return }
     const prompt = question.value.trim(), before = history.slice()
     let trimmed = false
     while (before.length > 18 || before.reduce((n, m) => n + m.content.length, 0) > 40000) { before.splice(0, 2); trimmed = true }
@@ -87,5 +132,5 @@ export function modelChatPanel(ctx: DocumentToolsContext, source: ModelSelection
   if (source.text.length > 20000) status.textContent = '选文超过 20000 字符，请缩小选择范围。'
   update(); question.focus()
   if (source.text.length <= 20000) void ask()
-  return { close, path: source.path }
+  return handle
 }

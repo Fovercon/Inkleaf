@@ -9,6 +9,7 @@ import DOMPurify from 'dompurify'
 import { currentTheme, onThemeChange } from './theme'
 import { isDarkTheme } from '../../shared/themes'
 import { localImageMarkdownPlugin, prepareImageMarkup, bindPreviewImages } from './localImages'
+import { addCodeBlockTools, clonePreviewForExport } from './codeBlockTools'
 import {
   getMarkdownRevision,
   registerMarkdownPlugin,
@@ -36,6 +37,7 @@ registerMarkdownPlugin((md) => {
       if (t.map && t.nesting !== -1) {
         t.attrSet('data-source-line', String(t.map[0] + 1))
         t.attrSet('data-source-last-line', String(t.map[1]))
+        if (t.type === 'fence' || t.type === 'code_block') state.env.codeSources.set(t.map[0] + 1, t.content)
       }
     }
   })
@@ -249,7 +251,8 @@ async function renderContent(frame: LastRender) {
   ensurePipeline()
   const big = text.length > 20000
   const t0 = big ? performance.now() : 0
-  const images = prepareImageMarkup(md.render(text))
+  const codeSources = new Map<number, string>()
+  const images = prepareImageMarkup(md.render(text, { codeSources }))
   const raw = images.html
   const t1 = big ? performance.now() : 0
   const html = DOMPurify.sanitize(raw, {
@@ -274,7 +277,7 @@ async function renderContent(frame: LastRender) {
   const tm0 = big ? performance.now() : 0
 
   // custom code-block processors (```lang with a registered handler)
-  const blocks = Array.from(container.querySelectorAll<HTMLElement>('pre > code[class*="language-"]'))
+  const blocks = Array.from(container.querySelectorAll<HTMLElement>('pre > code'))
   for (const code of blocks) {
     const lang = [...code.classList].find((c) => c.startsWith('language-'))?.slice('language-'.length) ?? ''
     const processor = getCodeBlockProcessor(lang)
@@ -282,6 +285,10 @@ async function renderContent(frame: LastRender) {
       try { await processor(code.parentElement as HTMLElement, code.textContent ?? '', ctx) }
       catch (err) { console.error('[pipeline] 代码块处理失败', err) }
       if (last !== frame) return
+    } else {
+      // markdown-it maps fenced blocks to <code> and indented blocks to <pre>.
+      const source = codeSources.get(Number(code.dataset.sourceLine ?? code.parentElement?.dataset.sourceLine))
+      if (source !== undefined) addCodeBlockTools(code, lang, source, frame.controller.signal)
     }
   }
 
@@ -321,7 +328,7 @@ export async function snapshotForExport(scroller: HTMLElement, container: HTMLEl
       frame = last
       continue
     }
-    const snapshot = container.cloneNode(true) as HTMLElement
+    const snapshot = clonePreviewForExport(container)
     const failed = snapshot.querySelectorAll('.diagram-status.error, .mermaid-error').length
     const problem = timedOut ? '预览仍有内容未完成渲染。' : failed ? `有 ${failed} 张图表渲染失败。` : ''
     snapshot.querySelectorAll('.diagram-status, .mermaid-error-msg').forEach(hint => hint.remove())

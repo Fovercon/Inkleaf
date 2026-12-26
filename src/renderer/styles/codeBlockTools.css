@@ -1,0 +1,47 @@
+#preview .ink-code-block {
+  position: relative;
+  margin: 1.1em 0;
+}
+/* Reserve a line above the code. Hover and horizontal scrolling must not
+   move the text, cover the first line, or push the action out of reach. */
+#preview .ink-code-block > pre { margin: 0; padding-top: 36px; }
+#preview .ink-code-tools {
+  position: absolute;
+  inset: 5px 8px auto 14px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  font: 500 12px/14px var(--font-ui);
+  color: var(--control-secondary-ink);
+  user-select: none;
+  opacity: 0;
+  pointer-events: none;
+}
+#preview .ink-code-language {
+  font: 12px var(--font-mono);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+#preview .ink-code-tools:has([role='status']:not(:empty)) .ink-code-language { display: none; }
+#preview .ink-code-tools button {
+  flex: none;
+  margin-inline-start: 8px;
+  font: inherit;
+  color: var(--control-accent-ink);
+  border: 1px solid var(--border);
+  background: var(--bg);
+  border-radius: 6px;
+  padding: 0 8px;
+  height: 26px;
+}
+#preview .ink-code-tools button:is(:hover, :focus-visible) { background: var(--accent-soft); }
+#preview .ink-code-tools button[aria-busy] { cursor: wait; }
+#preview .ink-code-block:is(:hover, :focus-within) > .ink-code-tools,
+#preview .ink-code-tools:has([role='status']:not(:empty)) { opacity: 1; pointer-events: auto; }
+@media (hover: none) {
+  #preview .ink-code-tools { opacity: 1; pointer-events: auto; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  #preview .ink-code-tools { transition: opacity .15s ease; }
+}

@@ -36,6 +36,12 @@ export function setupSync(editor: EditorPane, previewScroller: HTMLElement, isEn
   })
 
   const scrollEditorToPreview = () => {
+    // CodeMirror reuses its scroller across files. Zero is a real saved
+    // position and doesn't require measuring every block in a long document.
+    if (previewScroller.scrollTop === 0) {
+      editor.scrollToLine(1)
+      return
+    }
     const threshold = previewScroller.getBoundingClientRect().top + 24
     let line = 1
     previewScroller.querySelectorAll<HTMLElement>('[data-source-line]').forEach((el) => {
@@ -62,7 +68,7 @@ export function setupSync(editor: EditorPane, previewScroller: HTMLElement, isEn
     syncing = true
     try {
       position()
-      if (followPreview && isEnabled() && previewScroller.scrollTop > 0) scrollEditorToPreview()
+      if (followPreview && isEnabled()) scrollEditorToPreview()
     } finally { unlock() }
   }
 }
