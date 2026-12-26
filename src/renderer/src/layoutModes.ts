@@ -55,9 +55,10 @@ export function updateLayoutMenu() {
   document.getElementById('layout-reset')!.hidden = mode === 'custom'
 }
 
-export function setupLayoutMenu(apply: () => void, manage: () => void) {
-  const menu = document.getElementById('layout-menu')!
-  const trigger = document.getElementById('btn-layout-menu')!
+function setupToolbarMenu(id: string) {
+  const menu = document.getElementById(id)!
+  const trigger = document.getElementById('btn-' + id)!
+  const actions = () => [...menu.querySelectorAll<HTMLButtonElement>('button:not([hidden]):enabled')]
   const align = () => {
     const rect = trigger.getBoundingClientRect()
     menu.style.top = (rect.bottom + 6) + 'px'
@@ -66,15 +67,39 @@ export function setupLayoutMenu(apply: () => void, manage: () => void) {
   menu.addEventListener('beforetoggle', event => {
     if (event.newState !== 'open') return
     align()
-    for (const item of menu.querySelectorAll<HTMLButtonElement>('[data-layout-mode]')) {
-      item.autofocus = item.dataset.layoutMode === getState().layoutMode
+    const buttons = actions()
+    const selected = buttons.find(button => button.dataset.layoutMode === getState().layoutMode) ?? buttons[0]
+    for (const button of buttons) button.autofocus = button === selected
+  })
+  menu.addEventListener('keydown', event => {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+    const buttons = actions()
+    if (!buttons.length) return
+    let index = buttons.indexOf(document.activeElement as HTMLButtonElement)
+    switch (event.key) {
+      case 'ArrowUp': index = (index - 1 + buttons.length) % buttons.length; break
+      case 'ArrowDown': index = (index + 1) % buttons.length; break
+      case 'Home': index = 0; break
+      case 'End': index = buttons.length - 1; break
+      default: return
     }
+    event.preventDefault()
+    buttons[index].focus()
   })
   window.addEventListener('resize', () => { if (menu.matches(':popover-open')) align() })
   const close = () => {
     menu.hidePopover()
     trigger.focus()
   }
+  return { menu, close }
+}
+
+export function setupLayoutMenu(apply: () => void, manage: () => void) {
+  const files = setupToolbarMenu('file-menu')
+  files.menu.addEventListener('click', event => {
+    if (event.target instanceof Element && event.target.closest('button')) files.close()
+  }, true)
+  const { menu, close } = setupToolbarMenu('layout-menu')
   for (const item of menu.querySelectorAll<HTMLButtonElement>('[data-layout-mode]')) {
     const mode = item.dataset.layoutMode as LayoutMode
     item.append(names[mode])

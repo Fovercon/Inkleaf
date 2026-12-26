@@ -19,14 +19,14 @@ import { buildStandaloneHtml, chooseDiagramFallback } from './export'
 import { setupUpdater } from './updater'
 import { setupPlatformUi } from './platform'
 import { setupTooltips } from './tooltips'
-import { getCommand, registerCommand, runCommand } from './commands'
+import { registerCommand, runCommand } from './commands'
 import { applyFocusModes, toggleFocusMode, toggleTypewriter, setupFocusHighlight } from './focus'
 import { setWikilinkNav } from './wikilink'
 import { setBacklinkNav, refreshBacklinks } from './backlink'
 import { TabManager, type DocSession } from './docSession'
 import { bootPlugins, onPluginStateChange, pluginSnapshot } from './pluginRuntime'
 import { openPluginCenter, setupPluginCenter } from './pluginCenter'
-import { registerModelPlugin, openSelectionAction, selectionActionEnabled } from './modelReader'
+import { registerModelPlugin, openSelectionAction } from './modelReader'
 import { openServiceSettings } from './serviceSettings'
 import { registerDiagramPlugins } from './diagrams'
 import { registerCalloutPlugin } from './bundled-callout'
@@ -39,12 +39,16 @@ import { openAdvancedSearch, openTagRename } from './searchTools'
 import { revealSearchResult, verifySearchRevision } from './searchResult'
 import type { SearchMatch } from '../../shared/knowledge'
 import { applyReadingSettings, openReadingSettings } from './readingSettings'
-import { toolDialog, element } from './toolDialog'
+import { openDocumentTools } from './toolMenu'
+import { element } from './toolDialog'
 import { registerPanel, listPanels, getPanel, attachPanelResizers, fitWorkspace, type PanelDef, type PanelSlot } from './panels'
-import { setupLayoutMenu, updateLayoutMenu } from './layoutModes'
+import { setupImmersiveReading } from './immersive'
+import { activateLayout, setupLayoutMenu, updateLayoutMenu } from './layoutModes'
 
 const $ = (s: string) => document.querySelector<HTMLElement>(s)!
 
+const toolbar = $('#toolbar')
+const toolbarButtons = [...toolbar.querySelectorAll('button')]
 const sidebar = $('#sidebar')
 const editorPane = $('#editor-pane')
 const previewPane = $('#preview-pane')
@@ -59,6 +63,10 @@ const saveStateEl = $('#save-state')
 const emptyState = $('#empty-state')
 const fileTitle = $('#file-title')
 
+const setImmersive = setupImmersiveReading(previewScroll, () => {
+  activateLayout('reading')
+  applyWorkspaceMode()
+})
 const editor = new EditorPane()
 const tree = new FileTree(treeHost)
 const tabs = new TabManager()
@@ -177,8 +185,11 @@ function applyLayout() {
   }
   $('#resizer-outline').classList.toggle('pane-collapsed', !fit.right)
   $('#resizer-sidebar').classList.toggle('pane-collapsed', !fit.left)
-  $('#right-rail-expand').hidden = !!fit.right || !runtime.currentFile || s.layoutMode === 'immersive'
-  $('#sidebar-expand').hidden = !!fit.left || (s.layoutMode === 'immersive' && !!runtime.currentFile)
+  const immersive = s.layoutMode === 'immersive' && !!runtime.currentFile && collapsed('editor')
+    && !collapsed('preview') && !fit.left && !fit.right && !document.body.classList.contains('ai-chat-open')
+  setImmersive(immersive)
+  $('#right-rail-expand').hidden = !!fit.right || !runtime.currentFile || immersive
+  $('#sidebar-expand').hidden = !!fit.left || immersive
   // with the preview hidden the editor takes over the full area
   const editorFills = collapsed('preview') && !collapsed('editor')
   editorPane.classList.toggle('fill', editorFills)
@@ -187,7 +198,10 @@ function applyLayout() {
   $('#resizer-editor').classList.toggle('pane-collapsed', collapsed('editor') || collapsed('preview'))
   $('#btn-toggle-editor').setAttribute('aria-pressed', String(!collapsed('editor')))
   $('#btn-toggle-preview').setAttribute('aria-pressed', String(!collapsed('preview')))
-  emptyState.classList.toggle('visible', !runtime.currentFile && !runtime.libraryRoot)
+  const welcome = !runtime.currentFile && !runtime.libraryRoot
+  emptyState.classList.toggle('visible', welcome)
+  $('#workspace').inert = welcome
+  updateToolbar()
   $('#library-empty').classList.toggle('visible', !runtime.currentFile && !!runtime.libraryRoot)
   if (!runtime.currentFile) renderHome()
 }
@@ -241,7 +255,7 @@ function showRightRail(show: boolean) {
   applyLayout()
 }
 
-function setupRailButtons(id: string, fallback: string, toggle: (show: boolean) => void) {
+function setupRailButtons(id: string, toggle: (show: boolean) => void) {
   const expand = $('#' + id + '-expand'), collapse = $('#' + id + '-collapse')
   const activate = (show: boolean, event: MouseEvent) => {
     toggle(show)
@@ -250,7 +264,7 @@ function setupRailButtons(id: string, fallback: string, toggle: (show: boolean) 
     if (event.detail > 0) return
     const target = show ? collapse : expand
     if (target.getClientRects().length) target.focus()
-    else $(fallback).focus()
+    else $('#btn-layout-menu').focus()
   }
   expand.onclick = event => activate(true, event)
   collapse.onclick = event => activate(false, event)
@@ -477,7 +491,16 @@ async function captureCurrentDocument(): Promise<void> {
   }
   const path = editor.currentPath
   if (!path) return
-  tabs.capturePath(path, editor.exportState(), previewScroll.scrollTop, editor.isDirty())
+  // Navigation can cancel the pending scroll save, even before the first
+  // scroll event. A hidden preview has no trustworthy scroll position.
+  const positions = getState().scrollByPath
+  const visible = path === runtime.currentFile && previewScroll.clientHeight > 0
+  const top = visible ? previewScroll.scrollTop : positions[path] ?? 0
+  if (visible && positions[path] !== top) {
+    positions[path] = top
+    saveState()
+  }
+  tabs.capturePath(path, editor.exportState(), top, editor.isDirty())
   const session = tabs.get(tabs.indexOf(path))
   if (session && !editor.isDirty()) session.diskContent = editor.getContent()
 }
@@ -1157,39 +1180,6 @@ const documentTools: DocumentToolsContext = {
     } finally { editor.setMutationLocked(false) }
   }),
 }
-function openDocumentTools() {
-  const d = toolDialog('创作与知识工具')
-  d.body.classList.add('tool-menu')
-  function section(title: string) {
-    const group = element('section')
-    group.append(element('h3', title))
-    d.body.append(group)
-    return group
-  }
-  function commands(title: string, ids: string[]) {
-    const group = section(title)
-    for (const id of ids) {
-      const command = getCommand(id)
-      if (!command) continue
-      const label = command.title.replace(/…$/, '')
-      const button = d.button(label, () => { d.dialog.close(); runCommand(id) }, group)
-      button.disabled = command.when ? !command.when() : false
-    }
-  }
-  commands('文档与写作', ['document-history', 'document-properties', 'templates', 'daily-note', 'insert-toc', 'edit-table', 'edit-image', 'edit-link'])
-  commands('书库与工作区', ['advanced-search', 'rename-tag', 'recent-libraries', 'workspace-layouts'])
-  const selections = section('选文工具')
-  const selectionButtons = [
-    ['explain', '解释选中文字', '启用 AI 问询…'],
-    ['translate', '翻译选中文字', '启用划词翻译…'],
-    ['summarize', '总结选中文字', ''],
-  ] as const
-  for (const [action, activeLabel, inactiveLabel] of selectionButtons) {
-    const label = selectionActionEnabled(action) ? activeLabel : inactiveLabel
-    if (label) d.button(label, () => { d.dialog.close(); openSelectionAction(action) }, selections)
-  }
-  commands('设置', ['reading-settings', 'daily-settings', 'model-settings', 'diagram-settings'])
-}
 
 function registerBuiltinCommands() {
   registerCommand({ id: 'reading-settings', title: '阅读排版：字体、行距、宽度与留白…', run: openReadingSettings })
@@ -1272,19 +1262,37 @@ function setupAppSettings() {
   $('#btn-diagram-settings').onclick = () => open(() => openServiceSettings('diagram'))
 }
 
-function setupToolbarNavigation() {
-  const toolbar = $('#toolbar')
-  const buttons = [...toolbar.querySelectorAll('button')]
-  const setTabStop = (current: HTMLButtonElement) => {
-    for (const button of buttons) button.tabIndex = button === current ? 0 : -1
+function setTabStop(current: HTMLButtonElement | undefined) {
+  for (const button of toolbarButtons) button.tabIndex = button === current ? 0 : -1
+}
+
+function updateToolbar() {
+  const hasDocument = !!runtime.currentFile
+  const view = hasDocument ? 'document' : runtime.libraryRoot ? 'library' : 'welcome'
+  if (toolbar.dataset.view === view) return
+  toolbar.dataset.view = view
+  for (const id of ['btn-home', 'btn-file-menu', 'btn-layout-menu', 'btn-reading-settings']) {
+    $('#' + id).hidden = !hasDocument
   }
-  setTabStop(buttons[0])
+  $('#btn-tools').hidden = view === 'welcome'
+  $('#toolbar .tb-sep').hidden = !hasDocument
+  $('#settings-reading').hidden = hasDocument
+  if (!hasDocument) {
+    for (const menu of document.querySelectorAll<HTMLElement>('#file-menu:popover-open, #layout-menu:popover-open')) menu.hidePopover()
+  }
+  // Keep one tab stop even when the previously selected action disappears.
+  const visible = toolbarButtons.filter(button => !button.hidden)
+  setTabStop(visible.find(button => button === document.activeElement) ?? visible[0])
+}
+
+function setupToolbarNavigation() {
+  updateToolbar()
   toolbar.addEventListener('focusin', event => {
     if (event.target instanceof HTMLButtonElement) setTabStop(event.target)
   })
   toolbar.addEventListener('keydown', event => {
     if (!(event.target instanceof HTMLButtonElement) || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
-    const enabled = buttons.filter(button => !button.disabled && button.getClientRects().length)
+    const enabled = toolbarButtons.filter(button => !button.disabled && button.getClientRects().length)
     let index = enabled.indexOf(event.target)
     if (index === -1) return
     switch (event.key) {
@@ -1303,8 +1311,8 @@ function setupActions() {
   setupToolbarNavigation()
   setupLayoutMenu(applyWorkspaceMode, () => openLayouts(applyWorkspaceMode))
   $('#btn-toggle-backlink').onclick = () => togglePane('backlink')
-  setupRailButtons('right-rail', '#btn-toggle-outline', showRightRail)
-  setupRailButtons('sidebar', '#btn-toggle-sidebar', () => runCommand('toggle-sidebar'))
+  setupRailButtons('right-rail', showRightRail)
+  setupRailButtons('sidebar', () => runCommand('toggle-sidebar'))
   for (const id of ['library-switch', 'empty-switch-library', 'home-switch-library']) $('#'+id).addEventListener('click', showRecentLibraries)
   $('#btn-ai-reader').addEventListener('click', () => openSelectionAction('explain'))
   setupAppSettings()

@@ -28,6 +28,9 @@ function safeReleaseUrl(value: string | undefined): string | null {
 /** The main process owns update state; this view never starts an automatic install. */
 export function setupUpdater(beforeInstall: () => Promise<void>): () => void {
   const trigger = document.getElementById('btn-updates')
+  const updateDetail = trigger?.querySelector('small')
+  const settingsButton = document.getElementById('btn-settings')
+  const settings = document.getElementById('app-settings')
   const overlay = document.createElement('div')
   overlay.className = 'ink-update-overlay'
   overlay.hidden = true
@@ -106,14 +109,18 @@ export function setupUpdater(beforeInstall: () => Promise<void>): () => void {
   const focusable = () => [...panel.querySelectorAll<HTMLElement>('button:not(:disabled), summary, [tabindex="0"]')]
     .filter((el) => !el.hidden && !el.closest('[hidden]') && el.getClientRects().length > 0)
 
+  const restoreFocus = () => {
+    const target = returnFocus?.getClientRects().length && !returnFocus.closest('[hidden], [inert]') && !returnFocus.matches(':disabled')
+      ? returnFocus : settingsButton
+    target?.focus({ preventScroll: true })
+    returnFocus = null
+  }
   const close = () => {
     if (locked() || overlay.hidden) return
     overlay.hidden = true
     dismissedNotices.add(noticeKey())
     notice.hidden = true
-    if (returnFocus?.isConnected && !returnFocus.closest('[hidden]')) returnFocus.focus({ preventScroll: true })
-    else trigger?.focus({ preventScroll: true })
-    returnFocus = null
+    restoreFocus()
   }
 
   const render = () => {
@@ -208,13 +215,17 @@ export function setupUpdater(beforeInstall: () => Promise<void>): () => void {
     installButton.disabled = pending !== null || locked()
     cancelButton.disabled = cancelPending || locked()
 
-    const actionable = status === 'available' || status === 'ready' || status === 'interrupted'
-    if (trigger) {
-      trigger.dataset.updateAvailable = String(actionable)
-      const label = status === 'interrupted' ? '上次更新未完成，查看恢复选项' : actionable ? manual ? '有新版安装包，查看更新' : '新版本已准备好，查看更新' : '检查更新'
-      trigger.setAttribute('aria-label', label)
-      trigger.title = label
+    let badge = ''
+    if (status === 'interrupted') badge = '上次更新未完成'
+    else if (status === 'available' || status === 'ready') {
+      badge = manual ? '有新版安装包' : status === 'ready' ? '新版本已下载' : '有新版本'
     }
+    const actionable = !!badge
+    if (settingsButton) {
+      settingsButton.dataset.updateAvailable = String(actionable)
+      settingsButton.setAttribute('aria-label', badge ? '设置，' + badge : '设置')
+    }
+    if (updateDetail) updateDetail.textContent = badge || (status === 'downloading' ? '正在下载' : '软件版本')
     notice.hidden = !overlay.hidden || !actionable || dismissedNotices.has(noticeKey())
     noticeText.textContent = status === 'interrupted' ? `更新至 ${version} 时中断，点击查看` : manual ? `Inkleaf ${version} 新版安装包已发布` : status === 'ready' ? `Inkleaf ${version} 已准备就绪` : `Inkleaf ${version} 可以更新了`
     footerNote.textContent = manual ? '新版 deb 需通过系统包管理器安装。' : '发现新版本时会提醒你，下载和安装由你决定。'
@@ -266,9 +277,15 @@ export function setupUpdater(beforeInstall: () => Promise<void>): () => void {
     if (disposed) return
     const wasClosed = overlay.hidden
     if (wasClosed) {
-      const active = document.activeElement
-      // A notice is hidden while the panel is open; return to the persistent toolbar.
-      returnFocus = active instanceof HTMLElement && !notice.contains(active) ? active : trigger
+      // Native popovers sit above the update overlay. Close settings before
+      // opening it, and return to the visible toolbar button on dismissal.
+      if (settings?.matches(':popover-open')) {
+        settings.hidePopover()
+        returnFocus = settingsButton
+      } else {
+        const active = document.activeElement
+        returnFocus = active instanceof HTMLElement && active !== document.body && !notice.contains(active) ? active : settingsButton
+      }
     }
     overlay.hidden = false
     notice.hidden = true
@@ -351,7 +368,7 @@ export function setupUpdater(beforeInstall: () => Promise<void>): () => void {
     unsubscribeMenu()
     trigger?.removeEventListener('click', onTrigger)
     document.removeEventListener('focusin', onFocus)
-    if (!overlay.hidden && returnFocus?.isConnected && !returnFocus.closest('[hidden]')) returnFocus.focus({ preventScroll: true })
+    if (!overlay.hidden) restoreFocus()
     overlay.remove()
     notice.remove()
   }

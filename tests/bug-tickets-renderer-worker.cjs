@@ -199,6 +199,8 @@ app.whenReady().then(async () => {
     assert.equal((await snapshot(window)).editorPath, NOTE); assert.equal(context.treeCalls, 0)
   }, { collapsed: { sidebar: true }, sidebarTab: 'recent' })
   await scenario('delayed library opening shows loading and disables duplicate actions until success', {}, async (window, context) => {
+    assert.deepEqual(await run(window, '[...document.querySelectorAll("#toolbar button")].filter(b=>b.offsetWidth).map(b=>b.id)'), ['btn-plugins','btn-settings'])
+    assert.ok(await run(window, 'document.querySelector("#workspace").inert && document.querySelector("#btn-plugins").tabIndex===0'))
     let release
     context.openGate = new Promise(resolve => { release = resolve }); context.selectedFolder = ROOT
     await click(window, '#empty-open-folder')
@@ -241,7 +243,8 @@ app.whenReady().then(async () => {
   await scenario('restart without a last file switches to the parent of a user-selected external Markdown document', { libraryRoot: ROOT }, async (window, context) => {
     assert.equal((await snapshot(window)).currentFile, null)
     context.selectedFile = EXTERNAL
-    await click(window, '#btn-open-file'); await until(() => context.reads.includes(EXTERNAL), 'external file read'); await settled(window)
+    assert.deepEqual(await run(window, '[...document.querySelectorAll("#toolbar button")].filter(b=>b.offsetWidth).map(b=>b.id)'), ['btn-tools','btn-plugins','btn-settings'])
+    await click(window, '#library-open-file'); await until(() => context.reads.includes(EXTERNAL), 'external file read'); await settled(window)
     const state = await snapshot(window)
     assert.equal(state.libraryRoot, OUTSIDE); assert.equal(state.editorPath, EXTERNAL)
     assert.match(state.content, /OUTSIDE DOCUMENT SELECTED BY USER/)
@@ -253,7 +256,10 @@ app.whenReady().then(async () => {
   await scenario('a failed save prevents library switching and preserves the dirty document', { libraryRoot: ROOT, lastFile: NOTE }, async (window, context) => {
     await run(window, 'window.__bugRegression.editor.typeText(" UNSAVED LIBRARY CHANGE")')
     context.failWrites = true; context.selectedFolder = NEXT
+    await click(window, '#btn-file-menu')
+    await until(() => run(window, '!!document.querySelector("#file-menu:popover-open")'), 'file menu')
     await click(window, '#btn-open-folder')
+    await until(() => run(window, '!document.querySelector("#file-menu:popover-open")'), 'file menu dismissed')
     await until(async () => /未能保存/.test((await snapshot(window)).feedback), 'save failure feedback'); await settled(window)
     const state = await snapshot(window)
     assert.equal(state.libraryRoot, ROOT); assert.equal(state.editorPath, NOTE); assert.equal(state.dirty, true)
