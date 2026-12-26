@@ -244,9 +244,14 @@ app.whenReady().then(async()=>{
   if (result.passed) {
     // Exercise native button activation without touching the system clipboard.
     const run = code => win.webContents.executeJavaScript(code)
+    win.showInactive()
+    const input = win.webContents.debugger
+    input.attach('1.3')
+    await input.sendCommand('Emulation.setFocusEmulationEnabled', {enabled:true})
     await run('Object.defineProperty(navigator, "clipboard", {value: {writeText:async text => {window.copied=text}}});document.querySelector("#preview .ink-code-tools button").focus()')
-    win.webContents.sendInputEvent({type:'keyDown',keyCode:'Space'})
-    win.webContents.sendInputEvent({type:'keyUp',keyCode:'Space'})
+    for (const type of ['keyDown','keyUp']) {
+      await input.sendCommand('Input.dispatchKeyEvent', {type,key:' ',code:'Space',windowsVirtualKeyCode:32})
+    }
     const copied = await run('(async()=>{for(let i=0;i<100&&!window.copied;i++)await new Promise(r=>setTimeout(r,10));return window.copied})()')
     require('node:assert/strict').equal(copied, 'next\n')
     const name='keyboard copies the current code block after a failed clipboard request'
