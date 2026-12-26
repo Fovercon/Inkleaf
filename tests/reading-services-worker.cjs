@@ -22,10 +22,8 @@ const edit = text => run(`__features.documentTools.edit(${JSON.stringify(file)},
 const select = (from, to) => run(`__features.editor.view.dispatch({selection:{anchor:${from},head:${to}}})`)
 const cfg = (extra = {}) => ({ plantumlUrl: base, provider: 'compatible', endpoint: base + '/v1', model: 'test-model', ...extra })
 const save = input => run(`window.mdr.saveServiceSettings(${JSON.stringify(input)})`)
-// Hidden X11 windows can report an activeElement without painting :focus-within.
-// Map the test window and emulate page focus without taking desktop focus.
+// Emulate page focus without taking desktop focus.
 async function focusTestWindow() {
-  window.showInactive()
   const input = window.webContents.debugger
   input.attach('1.3')
   await input.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true })
@@ -195,12 +193,14 @@ app.whenReady().then(async () => {
   const denied = await untrusted.webContents.executeJavaScript(`window.mdr.serviceSettings().then(()=>false,()=>true)`)
   assert.equal(denied,true); untrusted.destroy()
   check('SVG removes executable and remote content; untrusted renderer cannot access service IPC')
+  // X11 needs a mapped surface for :focus-within. Keep it mapped for
+  // capturePage after resizing, otherwise Chromium can wait forever for a frame.
+  window.showInactive()
   const exportInput = await focusTestWindow()
   try {
     await require('./export-renderer-checks.cjs')({ run, until, click, close, edit, save, cfg, file, temporary, svg, check })
   } finally {
     exportInput.detach()
-    window.hide()
   }
   mode = 'diagram-slow'
   await edit('```plantuml\n@startuml\nSlow -> Server: pending\n@enduml\n```')
@@ -457,7 +457,9 @@ app.whenReady().then(async () => {
   assert.equal(await run(`document.querySelector('.tool-status').classList.contains('error')`), false)
   assert.equal(requests,requestBeforeTest+2);assert.deepEqual(await run('window.mdr.serviceSettings()'),configBeforeTest)
   check('Kroki transport and fixed non-sensitive connection test work end-to-end')
-  await close(); window.setSize(760, 700); await command('reading-settings')
+  await close(); window.setSize(760, 700)
+  await until('innerWidth > 0 && innerWidth <= 760 && !document.hidden')
+  await command('reading-settings')
   assert.ok(await run(`document.querySelector('#preview').getBoundingClientRect().right <= document.querySelector('#preview-scroll').getBoundingClientRect().right + 1`))
   await fs.mkdir(path.join(process.cwd(),'verify'), {recursive:true})
   await fs.writeFile(path.join(process.cwd(),'verify/reading-settings.png'), (await window.webContents.capturePage()).toPNG())
