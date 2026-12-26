@@ -52,7 +52,7 @@
 
 .md-preview strong { font-weight: 700; }
 .md-preview del { color: var(--text-dim); }
-.md-preview mark { background: rgba(255, 212, 0, 0.35); padding: 0 3px; border-radius: 3px; }
+.md-preview mark { color: var(--text); background: var(--mark-bg); padding: 0 3px; border-radius: 3px; }
 
 /* ---------- lists ---------- */
 .md-preview ul, .md-preview ol { padding-left: 1.7em; margin: 0.7em 0; }
@@ -81,7 +81,7 @@
 /* ---------- callouts (Obsidian-compatible) ---------- */
 .md-preview blockquote.md-callout {
   border-left: 4px solid var(--callout-accent, var(--accent));
-  background: color-mix(in srgb, var(--callout-accent, var(--accent)) 7%, transparent);
+  background: color-mix(in srgb, var(--callout-accent, var(--accent)) var(--callout-tint, 7%), transparent);
   color: var(--text);
 }
 .md-preview blockquote.md-callout::before {
@@ -163,15 +163,17 @@
   line-height: 1.6;
 }
 .md-preview th, .md-preview td {
-  border: 1px solid var(--border-strong);
+  border-bottom: 1px solid var(--border);
   padding: 8px 15px;
 }
 .md-preview th {
+  border-block: 1px solid var(--border-strong);
   background: var(--panel);
   font-weight: 600;
   white-space: nowrap;
 }
-.md-preview tr:nth-child(2n) td { background: color-mix(in srgb, var(--panel) 45%, transparent); }
+.md-preview tbody tr:last-child td { border-bottom-color: var(--border-strong); }
+.md-preview tbody tr:hover td { background: var(--hover); }
 
 /* Document-specific details keep callouts and embedded plugin previews independent. */
 body[data-theme='xuan'] #preview :is(h1, h2) {
@@ -246,12 +248,12 @@ body:is([data-theme='mist'], [data-theme='midnight']) #preview th {
 }
 .md-preview .mermaid-block svg { max-width: 100%; height: auto; }
 .md-preview .mermaid-error {
-  border: 1px dashed #d05050;
+  border: 1px dashed var(--error-text);
   border-radius: 8px;
   padding: 10px;
   text-align: left;
 }
-.md-preview .mermaid-error-msg { color: #d05050; font-size: 13px; margin-bottom: 6px; }
+.md-preview .mermaid-error-msg { color: var(--error-text); font-size: 13px; margin-bottom: 6px; }
 
 /* code highlight tokens (GitHub-inspired, light + dark) */
 .md-preview .hljs-keyword, .md-preview .hljs-selector-tag, .md-preview .hljs-meta { color: var(--hl-keyword); }
@@ -314,9 +316,9 @@ body:is([data-theme='mist'], [data-theme='midnight']) #preview th {
 .md-preview .document-toc .toc-level-6 { padding-left: 80px; }
 
 /* Diagram SVGs keep their own paper so labels stay legible in every theme. */
-.md-preview .code-diagram { margin: 1.5em 0; padding: 16px; border: 1px solid var(--border); border-radius: 10px; overflow: auto; background: #fff; color: #222; }
-.code-diagram > svg { display: block; max-width: 100%; height: auto; margin: auto; }
-.code-diagram details { margin-top: 12px; color: #47513b; font-size: 12px; }
+.md-preview .code-diagram { margin: 1.5em 0; padding: 16px; border: 1px solid var(--border); border-radius: 10px; overflow: auto; background: var(--panel); color: var(--text); }
+.code-diagram > svg { display: block; max-width: 100%; height: auto; margin: auto; background: var(--diagram-surface, white); color: #222; border-radius: 4px; }
+.code-diagram details { margin-top: 12px; color: var(--control-secondary-ink); font-size: 12px; }
 .code-diagram summary { cursor: pointer; }
 .diagram-status { padding: 10px 14px; border-left: 3px solid var(--accent); font-size: 13px; color: var(--text-dim); overflow-wrap: anywhere; }
-.diagram-status.error { border-left-color: #b9624b; }
+.diagram-status.error { border-left-color: var(--error-text); }

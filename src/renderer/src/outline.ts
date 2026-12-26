@@ -48,6 +48,7 @@ export class DocumentOutline {
       const row = document.createElement('div')
       row.className = 'outline-item' + (hasChildren ? ' has-children' : '')
       row.dataset.id = key
+      row.dataset.depth = String(level - minLevel)
       row.style.paddingLeft = `${(level - minLevel) * 12 + 6}px`
 
       const disc = document.createElement(hasChildren ? 'button' : 'span')
@@ -58,7 +59,7 @@ export class DocumentOutline {
         disc.setAttribute('aria-expanded', String(!folded))
         disc.title = `${folded ? '展开' : '折叠'}「${title}」`
         disc.setAttribute('aria-label', disc.title)
-        disc.textContent = folded ? '▸' : '▾'
+        disc.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#i-chev"/></svg>'
         if (folded) foldedParent = { level, row }
         disc.addEventListener('click', e => {
           e.stopPropagation()
@@ -79,7 +80,9 @@ export class DocumentOutline {
       label.className = 'ol-text'
       label.title = title
       label.textContent = title
-      row.addEventListener('click', () => heading.scrollIntoView({ behavior: 'smooth', block: 'start' }))
+      row.addEventListener('click', () => heading.scrollIntoView({
+        behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth', block: 'start',
+      }))
       row.append(disc, label)
       fragment.append(row)
       this.sections.push({ heading, row })

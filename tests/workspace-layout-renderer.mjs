@@ -9,7 +9,7 @@ const root=process.cwd(), temp=await mkdtemp(path.join(tmpdir(),'inkleaf-layout-
 try {
  await symlink(path.join(root,'node_modules'),path.join(temp,'node_modules'),'dir')
  const hooks=`\nimport {registerPostProcessor,removePostProcessor} from './pipeline';
- Object.assign(window,{__layout:{sessionIdle:()=>sessionSave,runtime,editor,getState,saveState,applyLayout,openFile,renderPreview,preview,previewScroll,outlineNav,setTheme,toggleFocusMode,registerPostProcessor,removePostProcessor,onPreviewRendered}});`
+ Object.assign(window,{__layout:{sessionIdle:()=>sessionSave,runtime,editor,getState,saveState,applyLayout,openFile,refreshBacklinks,renderPreview,preview,previewScroll,outlineNav,setTheme,toggleFocusMode,registerPostProcessor,removePostProcessor,onPreviewRendered}});`
  await build({stdin:{contents:await readFile('src/renderer/src/main.ts','utf8')+hooks,resolveDir:path.join(root,'src/renderer/src'),loader:'ts'},bundle:true,platform:'browser',format:'esm',splitting:true,outdir:temp,entryNames:'renderer',loader:{'.woff2':'file','.woff':'file','.ttf':'file'},logLevel:'silent'})
  await build({entryPoints:{host:'src/main/ipc.ts',preload:'src/preload/index.ts'},bundle:true,platform:'node',format:'cjs',outdir:temp,outExtension:{'.js':'.cjs'},external:['electron','chokidar'],logLevel:'silent'})
  await writeFile(path.join(temp,'index.html'),await readFile('src/renderer/index.html'))
@@ -61,7 +61,8 @@ app.whenReady().then(async()=>{
  await fs.writeFile(path.join(app.getPath('userData'),'session.json'),JSON.stringify({libraryRoot:lib,lastFile:file}))
  registerIpc();ipcMain.handle('update:getState',()=>({status:'idle',currentVersion:'test'}));ipcMain.handle('plugins:list',()=>[])
  ipcMain.removeHandler('knowledge:relations')
- ipcMain.handle('knowledge:relations',async(_e,p)=>{
+ ipcMain.handle('knowledge:relations',async(_e,p,scan)=>{
+  if(mode==='deferred')return {backlinks:[{path:other,line:8,context:'真实链接'}],mentions:scan?[{path:other,line:19,context:'未链接示例'}]:[],mentionsDeferred:!scan}
   if(mode==='delayed')await new Promise(r=>release=r)
   if(mode==='empty')return {backlinks:[],mentions:[]}
   return {backlinks:[],mentions:Array.from({length:13},(_,i)=>({path:path.join(lib,'a-very-long-folder-name-'.repeat(14),'source-'+i+'.md'),line:1,context:'上下文'.repeat(160)+'<br>第二行\n第三行'}))}
@@ -70,7 +71,21 @@ app.whenReady().then(async()=>{
  mode='long';release();await until('document.querySelectorAll(".backlink-item").length===13')
  const after=await measure();assert.ok(Math.abs(after.preview-before.preview)<=1,JSON.stringify({before,after}));assert.ok(after.right<=420&&after.preview>=200);assert.ok(after.height<=before.height*1.05)
  assert.equal(await run('document.querySelector(".bl-context").textContent.includes("<br>")'),false)
+ assert.ok(await run('document.getElementById("backlink-count").textContent==="0" && document.querySelector("#backlink-list h3").textContent==="未链接提及 · 13"'))
+ assert.ok(await run('document.querySelector("#backlink-list").scrollWidth<=document.querySelector("#backlink-list").clientWidth && document.querySelector(".bl-context").offsetHeight<70'))
  checks.push('13 delayed long mentions do not resize the document while scrolling; context is plain text')
+ mode='deferred'
+ const refresh = () => run('__layout.refreshBacklinks(__layout.runtime.currentFile)')
+ await refresh()
+ assert.equal(await run('document.getElementById("backlink-count").textContent'),'1')
+ assert.equal(await run('document.querySelector("#backlink-list").textContent.includes("反向链接")'),false)
+ assert.equal(await run('document.querySelector(".bl-line").textContent'),'第 8 行')
+ await run('document.querySelector(".backlink-scan").click()')
+ await until('document.querySelector("#backlink-list h3")?.textContent==="未链接提及 · 1"')
+ assert.equal(await run('document.querySelectorAll(".backlink-item").length'),2)
+ assert.equal(await run('document.getElementById("backlink-count").textContent'),'1')
+ mode='long';await refresh()
+ checks.push('only actual backlinks contribute to the header count; deferred mentions remain a separate explicit search')
  win.setContentSize(1024,768)
  await until('innerWidth===1024 && document.getElementById("right-panes").offsetWidth===0')
  assert.ok((await measure()).preview>=300)
@@ -185,6 +200,8 @@ app.whenReady().then(async()=>{
  await openOutlineFile(outlineA)
  await run('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))')
  await expectSection('overview')
+ assert.ok(await run('document.querySelector("#outline .ol-disc[aria-expanded=true] svg use").getAttribute("href")==="#i-chev"'))
+ assert.ok(await run('Number(getComputedStyle(document.querySelector("#outline [data-id=overview]")).fontWeight)>Number(getComputedStyle(document.querySelector("#outline [data-id=detail]")).fontWeight)'))
  assert.equal(await run('getComputedStyle(document.getElementById("back-top")).visibility'), 'hidden')
  await run('__layout.preview.querySelector("#detail").scrollIntoView({block:"start"})')
  await expectSection('detail')
@@ -317,6 +334,7 @@ app.whenReady().then(async()=>{
  await run('document.querySelector("#layout-menu").hidePopover()')
  await until('document.querySelector("#backlink-list.no-relations")')
  assert.ok(await run('document.getElementById("backlink-pane").offsetHeight<=46'))
+ assert.ok(await run('document.getElementById("backlink-count").textContent==="0" && document.getElementById("backlink-count").offsetWidth>0'))
  await click('#right-rail-collapse')
  assert.deepEqual(await panes(),[true,false,true,false,false])
  await click('#right-rail-expand')
@@ -391,6 +409,13 @@ app.whenReady().then(async()=>{
  await switchLayout('custom')
  checks.push('layout profiles retain manual changes across restart, compress empty links and fit narrow windows')
 
+ const sample=path.join(lib,'Typography.md')
+ await fs.writeFile(sample,'# Typography\n\n[Top](#typography)\n\n> [!NOTE]\n> **Bold text**\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\n'+'Paragraph.\n\n'.repeat(80))
+ await openOutlineFile(sample)
+ await until('__layout.previewScroll.scrollTop===0 && __layout.editor.lineAtTop()===1')
+ checks.push('opening a fresh document after a scrolled one starts both panes at the first line')
+ await until('!!document.querySelector(".cm-md-heading") && !!document.querySelector("#preview .md-callout") && !!document.querySelector("#preview th")')
+ assert.ok(await run('["#preview th","#preview td"].every(s=>{const t=getComputedStyle(document.querySelector(s));return t.borderLeftWidth==="0px" && t.borderRightWidth==="0px" && parseFloat(t.borderBottomWidth)>0})'))
  const luminance = value => {
    const rgb = Array.isArray(value) ? value : value.match(/[\d.]+/g).slice(0, 3)
    const channels = rgb.map(x => Number(x) / 255)
@@ -420,14 +445,18 @@ app.whenReady().then(async()=>{
  const colors = (label, panel) => run('('+visibleColors.toString()+')('+JSON.stringify(label)+','+JSON.stringify(panel)+')')
  await run('document.getElementById("btn-settings").focus();document.getElementById("btn-settings").click()')
  await until('document.activeElement.matches("#app-settings input[name=theme]:checked")')
+ assert.ok(await run('document.querySelector(".system-swatch").textContent === (matchMedia("(prefers-color-scheme: dark)").matches ? "深色" : "浅色")'))
  for (const theme of ['light','sepia','green','xuan','mist','dark','midnight']) {
    await run('document.querySelector('+JSON.stringify('#app-settings input[value="'+theme+'"]')+').click()')
    assert.equal(await run('document.body.dataset.theme'),theme)
    assert.equal(await run('__layout.editor.dark'),theme==='dark'||theme==='midnight')
+   assert.equal(await run('getComputedStyle(document.querySelector(".cm-md-heading")).textDecorationLine'),'none')
+   assert.equal(await run('getComputedStyle(document.querySelector("#preview .md-callout")).getPropertyValue("--callout-tint").trim()'),theme==='dark'||theme==='midnight'?'14%':'7%')
    await until('!!document.querySelector("#preview a") && !!document.querySelector(".cm-lineNumbers .cm-gutterElement:not(:first-child):not(.cm-activeLineGutter)")')
    for (const [label,panel] of [
      ['#app-settings label:has(input:checked)','#app-settings'],['#library-count','#sidebar'],['.status-shortcut kbd','#statusbar'],
      ['#editor-pane .pane-heading','#editor-pane'],['#editor-pane .pane-heading small','#editor-pane'],
+     ['.cm-md-mark','#editor-pane'],
      ['.cm-lineNumbers .cm-gutterElement:not(:first-child):not(.cm-activeLineGutter)','#editor-pane'],
      ['#preview a','#preview-pane'],
    ]) {

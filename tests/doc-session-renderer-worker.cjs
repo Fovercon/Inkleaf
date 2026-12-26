@@ -154,6 +154,13 @@ app.whenReady().then(async () => {
     const switching = open(window, B, true)
     await clickConflict(window, '稍后处理')
     assert.equal(await switching, false); assert.match((await snapshot(window)).content, /LOCAL LATER/)
+    const dismissed = open(window, B, true)
+    await until(() => run(window, '!!document.querySelector(\'dialog[open][aria-labelledby="conflict-heading"] .tool-close:enabled\')'), 'conflict close button')
+    await run(window, 'document.querySelector(\'dialog[aria-labelledby="conflict-heading"] .tool-close\').click()')
+    assert.equal(await dismissed, false)
+    assert.equal((await snapshot(window)).dirty, true)
+    assert.match((await snapshot(window)).content, /LOCAL LATER/)
+    assert.equal(context.files.get(A), '# External')
     const retry = open(window, B, true)
     context.copyTarget = ROOT + '/A-copy.md'
     await clickConflict(window, '另存草稿副本…')
@@ -501,8 +508,17 @@ app.whenReady().then(async () => {
   }, [[A, '# Source\n[[B#Destination]]'], [B, 'Before heading\n\n## Destination\n\nTarget body']])
   await scenario('twelve-tab-replacement-and-dirty-limit-protection', { libraryRoot: ROOT, lastFile: A }, async (window, context) => {
     const paths = Array.from({ length: 13 }, (_, index) => ROOT + '/F' + index + '.md')
+    paths[0] = ROOT + '/a-long-documentation-note.md'
     paths.forEach(path => context.files.set(path, '# ' + path))
-    await open(window, paths[0]); for (const path of paths.slice(1, 12)) await open(window, path, true)
+    await open(window, paths[0])
+    assert.ok(await run(window, 'document.querySelector(".doc-tab.active .tab-name").clientWidth > 140'))
+    for (const path of paths.slice(1, 12)) await open(window, path, true)
+    assert.ok(await run(window, `(() => {
+      const bar = document.querySelector('#tabbar').getBoundingClientRect()
+      const tab = document.querySelector('.doc-tab.active').getBoundingClientRect()
+      const close = document.querySelector('.doc-tab.active .tab-close').getBoundingClientRect()
+      return tab.left >= bar.left - 1 && tab.right <= bar.right + 1 && close.width > 0 && close.right <= tab.right
+    })()`))
     await open(window, paths[5]); await open(window, paths[12])
     let state = await snapshot(window)
     assert.equal(state.paths.length, 12); assert.equal(state.paths.includes(paths[5]), false)

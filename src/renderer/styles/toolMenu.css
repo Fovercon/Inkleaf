@@ -19,6 +19,18 @@
 .tool-menu-dialog .tool-search input::placeholder { color: var(--text-dim); }
 .tool-menu-dialog .tool-menu { max-height: none; padding: 4px; margin-inline: -4px; }
 .tool-menu-dialog .tool-menu [hidden] { display: none; }
+.tool-menu-dialog button[data-accelerator]:not([hidden]) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.tool-menu-dialog button[data-accelerator]::after {
+  content: attr(data-accelerator);
+  color: var(--text-dim);
+  font: 12px/1.4 var(--font-ui);
+  white-space: nowrap;
+}
 .tool-search:focus-within + .tool-menu .tool-first {
   background: var(--accent-soft);
   color: var(--control-accent-ink);

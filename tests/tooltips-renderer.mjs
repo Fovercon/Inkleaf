@@ -16,7 +16,16 @@ import {setupLayoutMenu, updateLayoutMenu} from './src/renderer/src/layoutModes'
 import {toolDialog} from './src/renderer/src/toolDialog'
 window.mdr={platform:new URL(location.href).searchParams.get('platform')||'darwin'}
 setupLayoutMenu(()=>{},()=>{});updateLayoutMenu()
-window.openTool=()=>toolDialog('示例')
+window.openTool=(stacked=false)=>toolDialog(stacked?'处理保存冲突':'示例',false,stacked)
+window.openForm=(delayed=false,preferSecond=false)=>{
+  const d=window.openTool()
+  const fill=()=>{
+    d.body.innerHTML='<input disabled><input id="first"><input id="second">'
+    if(preferSecond)d.body.querySelector('#second').focus()
+  }
+  if(delayed)window.loaded=d.run(async()=>{await new Promise(resolve=>window.release=resolve);fill()})
+  else fill()
+}
 setupPlatformUi();setupTooltips();window.hintsReady=true
 ` }, bundle: true, platform: 'browser', format: 'esm', outfile: path.join(temporary, 'renderer.js') })
   await writeFile(path.join(temporary, 'index.html'), await readFile(path.join(root, 'src/renderer/index.html')))
@@ -109,10 +118,31 @@ app.whenReady().then(async()=>{
  assert((await hint()).includes('⌘4'),'Menu action lost its shortcut')
  await js('document.getElementById("layout-menu").hidePopover()');await pause(100)
  assert((await hint())===null&&await js('!document.getElementById("btn-toggle-backlink").hasAttribute("aria-describedby")'),'Closed menu left a hint open')
- await js('window.openTool();void 0')
+ await js('document.getElementById("btn-tools").focus();window.openTool();void 0')
  await expectQuiet('dialog.knowledge-dialog .tool-actions button')
- await js('document.querySelector("dialog.knowledge-dialog").close()')
+ await hover('dialog.knowledge-dialog .tool-close')
+ assert((await hint())==='关闭示例','Header dismiss button lacks a useful accessible name')
+ await js('document.querySelector("dialog.knowledge-dialog .tool-close").click()')
+ assert(await js('!document.querySelector("dialog[open]")&&document.activeElement.id==="btn-tools"'),'Header dismissal did not restore focus')
  checks.push('layout menu and tool dialog labels stay quiet on autofocus and hover')
+ await move(5,300)
+ await js('window.openForm()')
+ assert(await js('document.activeElement.id==="first"'),'First enabled form field missed focus')
+ await js('window.openTool(true);void 0')
+ assert(await js('document.querySelectorAll("dialog[open]").length===2 && document.activeElement.closest("dialog").getAttribute("aria-labelledby")==="conflict-heading"'),'Nested conflict dialog lost its label or focus')
+ await js('document.querySelector("#conflict-heading + .tool-close").click()')
+ assert(await js('document.activeElement.id==="first" && document.querySelectorAll("dialog[open]").length===1'),'Closing child lost parent form focus')
+ await js('document.querySelector("dialog[open]").close();window.openForm(true)')
+ assert(await js('document.querySelectorAll("dialog[open][aria-busy=true] button:disabled").length===2'),'Busy tool left a dismiss button enabled')
+ await js('document.querySelector("dialog[open] .tool-close").click()')
+ assert(await js('!document.querySelector("dialog[open]").dispatchEvent(new Event("cancel",{cancelable:true}))'),'Busy tool allowed cancellation')
+ await js('window.release();window.loaded')
+ assert(await js('document.activeElement.id==="first" && document.querySelectorAll("dialog[open] button:enabled").length===2'),'Async form did not restore controls and focus')
+ await js('document.querySelector("dialog[open]").close();window.openForm(true,true)')
+ await js('window.release();window.loaded')
+ assert(await js('document.activeElement.id==="second"'),'Late form completion stole explicitly assigned focus')
+ await js('document.querySelector("dialog[open]").close()')
+ checks.push('tool dialogs guard busy actions, restore nested focus and respect explicit field focus')
  await js('document.body.insertAdjacentHTML(\'beforeend\',\'<dialog id="hint-dialog"><button id="dynamic-action" title="动态按钮：复制写法" aria-describedby="existing-help">✕</button><button id="plain" title="关闭">关闭</button><p id="existing-help">保留说明</p></dialog>\');document.getElementById("hint-dialog").showModal()')
  await pause(250)
  assert((await hint())===null&&await js('document.activeElement.id==="dynamic-action"'),'Dialog autofocus triggered an icon hint')
