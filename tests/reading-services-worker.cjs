@@ -245,9 +245,26 @@ app.whenReady().then(async () => {
   assert.equal(requests,nRedirect+1)
   check('failed turns remain retryable and redirect never forwards credentials')
   await closeChat(); mode='normal'; await select(0,0)
-  const noSelectionCount=received.length; await invoke('bundled.ai-chat.explain')
-  assert.equal(await run(`!!document.querySelector('.ai-chat-panel')`),false); assert.equal(received.length,noSelectionCount)
-  check('empty selection shows a hint without a model request')
+  const noSelectionCount = received.length
+  const hint = '.selection-actions[role="status"]'
+  const askWithoutSelection = async () => {
+    await run(`document.getElementById('btn-ai-reader').click()`)
+    assert.ok(await run(`document.querySelector('${hint}')?.textContent.includes('请先在阅读视图或编辑器中选中文字')`))
+    assert.equal(await run(`!!document.querySelector('.ai-chat-panel')`), false)
+  }
+  await askWithoutSelection()
+  await invoke('go-home') // Same command as the keyboard shortcut, without a pointerdown.
+  await until(`!__features.runtime.currentFile`)
+  assert.equal(await run(`!!document.querySelector('${hint}')`), false)
+  await run(`__features.openFile(${JSON.stringify(file)})`)
+  await askWithoutSelection()
+  await run(`document.querySelector('${hint} button[aria-label="关闭提示"]').click()`)
+  assert.equal(await run(`!!document.querySelector('${hint}')`), false)
+  await invoke('bundled.translation.translate')
+  assert.ok(await run(`!!document.querySelector('${hint}')`))
+  await until(`!document.querySelector('${hint}')`)
+  assert.equal(received.length, noSelectionCount)
+  check('empty selection hints clear on keyboard navigation, dismissal or expiry without sending any text')
   await edit('# Reader\nA **bold idea** for selection.\n')
   await until(`document.querySelector('#preview p')?.textContent.includes('bold idea')`)
   await run(`(() => {const node=document.querySelector('#preview p');const range=document.createRange();range.selectNodeContents(node);const s=getSelection();s.removeAllRanges();s.addRange(range);document.dispatchEvent(new Event('selectionchange'))})()`)
