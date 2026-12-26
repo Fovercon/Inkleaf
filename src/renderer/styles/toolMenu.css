@@ -1,0 +1,31 @@
+/* Pin the search field while filtering changes the dialog height. */
+.knowledge-dialog.tool-menu-dialog[open] {
+  --menu-height: min(720px, 100vh - 64px);
+  display: flex;
+  flex-direction: column;
+  max-height: var(--menu-height);
+  margin-block: calc((100vh - var(--menu-height)) / 2) auto;
+}
+.tool-menu-dialog .tool-search { display: block; position: relative; margin-bottom: 16px; }
+.tool-menu-dialog .tool-search .icon {
+  position: absolute;
+  left: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--text-dim);
+  pointer-events: none;
+}
+.tool-menu-dialog .tool-search input { width: 100%; padding: 10px 12px 10px 38px; }
+.tool-menu-dialog .tool-search input::placeholder { color: var(--text-dim); }
+.tool-menu-dialog .tool-menu { max-height: none; padding: 4px; margin-inline: -4px; }
+.tool-menu-dialog .tool-menu [hidden] { display: none; }
+.tool-search:focus-within + .tool-menu .tool-first {
+  background: var(--accent-soft);
+  color: var(--control-accent-ink);
+  border-color: var(--accent);
+}
+.tool-menu-dialog .tool-status { margin: 0; text-align: center; }
+.tool-menu-dialog .tool-status:not(:empty) { padding-block: 12px; }
+.tool-menu-dialog .tool-actions { align-items: center; }
+.tool-menu-dialog .tool-actions .tool-hint { margin-right: auto; }
+.tool-menu-dialog kbd { color: var(--text); }
