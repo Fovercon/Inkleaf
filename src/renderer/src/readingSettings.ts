@@ -69,7 +69,7 @@ export function openReadingSettings() {
   spacing.field.oninput = () => { state.readingLineHeight = spacing.field.valueAsNumber; commit() }
   width.field.oninput = () => { state.readingWidth = width.field.valueAsNumber; commit() }
   padding.field.oninput = () => { state.readingPadding = padding.field.valueAsNumber; commit() }
-  for (const n of [800, 1000, 1200]) {
+  for (const n of [680, 800, 1000]) {
     const button = element('button', `${n} px`)
     button.onclick = () => { state.readingFit = false; state.readingWidth = n; commit() }
     presetButtons.set(n, button); presets.append(button)

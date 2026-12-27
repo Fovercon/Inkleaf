@@ -57,10 +57,11 @@ export function updateLayoutMenu() {
 
 function setupToolbarMenu(id: string) {
   const menu = document.getElementById(id)!
-  const trigger = document.getElementById('btn-' + id)!
+  const toolbarButton = document.getElementById('btn-' + id)!
+  const trigger = () => id === 'file-menu' && toolbarButton.hidden ? document.getElementById('library-file-menu')! : toolbarButton
   const actions = () => [...menu.querySelectorAll<HTMLButtonElement>('button:not([hidden]):enabled')]
   const align = () => {
-    const rect = trigger.getBoundingClientRect()
+    const rect = trigger().getBoundingClientRect()
     menu.style.top = (rect.bottom + 6) + 'px'
     menu.style.left = Math.max(8, Math.min(rect.left, innerWidth - 248)) + 'px'
   }
@@ -89,7 +90,7 @@ function setupToolbarMenu(id: string) {
   window.addEventListener('resize', () => { if (menu.matches(':popover-open')) align() })
   const close = () => {
     menu.hidePopover()
-    trigger.focus()
+    trigger().focus()
   }
   return { menu, close }
 }
