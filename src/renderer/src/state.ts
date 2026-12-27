@@ -35,7 +35,7 @@ export interface UiState {
 const KEY = 'mdr.ui.v1'
 
 export const readingDefaults = {
-  readingWidth: 1000,
+  readingWidth: 800,
   readingFit: false,
   readingPadding: 24,
   readingFont: 'theme',

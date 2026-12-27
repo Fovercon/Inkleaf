@@ -3,13 +3,15 @@ import { EditorView, keymap } from '@codemirror/view'
 import { Compartment, EditorState } from '@codemirror/state'
 import { historyField, indentMore, indentLess } from '@codemirror/commands'
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown'
-import { defaultHighlightStyle, HighlightStyle, syntaxHighlighting } from '@codemirror/language'
+import { defaultHighlightStyle, foldState, HighlightStyle, syntaxHighlighting, unfoldEffect } from '@codemirror/language'
 import { languages } from '@codemirror/language-data'
 import { tags } from '@lezer/highlight'
 import { oneDark } from '@codemirror/theme-one-dark'
 import { autocompletion, type CompletionContext, type CompletionResult } from '@codemirror/autocomplete'
+import { frontmatterFold, frontmatterRange } from './frontmatterFold'
 
 const AUTOSAVE_DELAY = 2000
+const sessionFields = { history: historyField, folds: foldState }
 
 // Limit Markdown styling to the outer language so fenced code keeps its own
 // syntax colors. Adding a highlighter replaces basicSetup's fallback.
@@ -194,6 +196,7 @@ export class EditorPane {
     return [
       basicSetup,
       markdown({ base: markdownLanguage, codeLanguages: languages, addKeymap: true }),
+      frontmatterFold,
       EditorView.lineWrapping,
       markdownStyle,
       this.themeComp.of(dark ? oneDark : lightSyntax),
@@ -293,7 +296,7 @@ export class EditorPane {
 
   /** 序列化当前编辑器状态（含撤销历史）——多标签切换保存用 */
   exportState(): unknown {
-    return this.view ? { ...this.view.state.toJSON({ history: historyField }), lineEnding: this.lineEnding } : null
+    return this.view ? { ...this.view.state.toJSON(sessionFields), lineEnding: this.lineEnding } : null
   }
 
   /** 恢复编辑器状态；JSON 为空时置空文档 */
@@ -305,7 +308,7 @@ export class EditorPane {
     try {
       const state =
         json && typeof json === 'object'
-          ? EditorState.fromJSON(json, { extensions: this.stateExtensions() }, { history: historyField })
+          ? EditorState.fromJSON(json, { extensions: this.stateExtensions() }, sessionFields)
           : EditorState.create({ doc: '', extensions: this.stateExtensions() })
       this.view.setState(state)
       this.diskContent = diskContent ?? this.getContent()
@@ -518,7 +521,9 @@ export class EditorPane {
       return
     }
     const line = v.state.doc.line(Math.max(1, Math.min(n, v.state.doc.lines)))
-    v.dispatch({ effects: EditorView.scrollIntoView(line.from, { y: 'start', yMargin: 4 }) })
+    const scroll = EditorView.scrollIntoView(line.from, { y: 'start', yMargin: 4 })
+    const header = frontmatterRange(v.state)
+    v.dispatch({ effects: header && line.from > header.from && line.from < header.to ? [unfoldEffect.of(header), scroll] : scroll })
   }
 
   onScroll(cb: () => void) {

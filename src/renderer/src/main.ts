@@ -51,6 +51,7 @@ const $ = (s: string) => document.querySelector<HTMLElement>(s)!
 const toolbar = $('#toolbar')
 const toolbarButtons = [...toolbar.querySelectorAll('button')]
 const sidebar = $('#sidebar')
+const rightRail = $('#right-panes')
 const editorPane = $('#editor-pane')
 const previewPane = $('#preview-pane')
 const previewScroll = $('#preview-scroll')
@@ -173,15 +174,18 @@ function applyLayout() {
   const editorWidth = Number.isFinite(s.widths.editor) ? Math.min(1400, Math.max(240, s.widths.editor)) : 400
   // Backlink refresh checks every ancestor for visibility. Reveal the rail
   // before its children so reopening it actually loads the current document.
-  $('#right-panes').style.width = `${fit.right}px`
-  $('#right-panes').classList.toggle('pane-collapsed', !fit.right)
+  // Keep the previous width while a closing rail fades out of the flex row.
+  // An inert rail immediately gives up its tab stops, even mid-transition.
+  for (const [rail, size] of [[sidebar, fit.left], [rightRail, fit.right]] as const) {
+    if (size) rail.style.width = `${size}px`
+    rail.inert = !size
+  }
+  rightRail.classList.toggle('pane-collapsed', !fit.right)
   for (const p of listPanels()) {
     const c = collapsed(p.id) || !fit[p.slot]
     const visibilityChanged = p.el.classList.contains('pane-collapsed') !== c
     p.el.classList.toggle('pane-collapsed', c)
     if (p.id === 'backlink' && visibilityChanged) void refreshBacklinks(runtime.currentFile)
-    // sharesWidth 面板（右栏堆叠）不设自身宽度，随容器铺满
-    p.el.style.width = p.slot === 'left' && !c ? `${fit.left}px` : ''
     $(`#btn-toggle-${p.id}`)?.setAttribute('aria-pressed', String(!c))
   }
   $('#resizer-outline').classList.toggle('pane-collapsed', !fit.right)
@@ -364,7 +368,7 @@ async function openLibraryNow(root: string, options?: OpenLibraryOptions): Promi
     saveState()
     setSidebarTab('files')
     $('#library-name').textContent = normalized.split('/').pop() || '书库'
-    $('#library-name').title = normalized
+    $('#library-file-menu').title = normalized + ' · 新建文件、打开文件或书库'
     rememberLibrary(normalized, documentCount)
     if (remembered?.tabs.length) {
       tabs.restorePaths(remembered.tabs, remembered.activeIndex)
@@ -1147,7 +1151,7 @@ async function closeLibrary() {
       const filterInput = $('#tree-filter-input') as HTMLInputElement
       filterInput.value = ''
       $('#library-name').textContent = '我的书库'
-      $('#library-name').removeAttribute('title')
+      $('#library-file-menu').title = '新建文件、打开文件或书库'
       libraryFailure = null
       updateLibraryFeedback()
       applyLayout()
@@ -1273,16 +1277,23 @@ function setTabStop(current: HTMLButtonElement | undefined) {
 function updateToolbar() {
   const hasDocument = !!runtime.currentFile
   const view = hasDocument ? 'document' : runtime.libraryRoot ? 'library' : 'welcome'
-  if (toolbar.dataset.view === view) return
+  // Keep file actions available when the library is hidden, including
+  // temporary responsive collapses that aren't persisted in UI preferences.
+  const files = $('#btn-file-menu')
+  const hideFiles = !hasDocument || !sidebar.inert
+  if (toolbar.dataset.view === view && files.hidden === hideFiles) return
+  const fileMenu = $('#file-menu')
+  if (fileMenu.matches(':popover-open')) fileMenu.hidePopover()
   toolbar.dataset.view = view
-  for (const id of ['btn-home', 'btn-file-menu', 'btn-layout-menu', 'btn-reading-settings']) {
+  files.hidden = hideFiles
+  for (const id of ['btn-home', 'btn-layout-menu', 'btn-reading-settings']) {
     $('#' + id).hidden = !hasDocument
   }
   $('#btn-tools').hidden = view === 'welcome'
   $('#toolbar .tb-sep').hidden = !hasDocument
   $('#settings-reading').hidden = hasDocument
   if (!hasDocument) {
-    for (const menu of document.querySelectorAll<HTMLElement>('#file-menu:popover-open, #layout-menu:popover-open')) menu.hidePopover()
+    if ($('#layout-menu').matches(':popover-open')) $('#layout-menu').hidePopover()
   }
   // Keep one tab stop even when the previously selected action disappears.
   const visible = toolbarButtons.filter(button => !button.hidden)
@@ -1390,10 +1401,12 @@ function setupEditorCallbacks() {
 }
 
 function setupPreviewScroll() {
+  editor.onScroll(() => editorPane.classList.toggle('scrolled', (editor.view?.scrollDOM.scrollTop ?? 0) > 0))
   const progress = $('#reading-progress')
   const meter = progress.querySelector('progress')!
   const percent = progress.querySelector('span')!
   const update = () => {
+    previewPane.classList.toggle('scrolled', previewScroll.scrollTop > 0)
     outline.updateActiveHeading()
     const range = previewScroll.scrollHeight - previewScroll.clientHeight
     progress.hidden = !runtime.currentFile || !previewScroll.clientHeight || range <= 1

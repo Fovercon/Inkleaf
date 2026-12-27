@@ -18,6 +18,8 @@ const click = label => run(`(() => { const button = [...document.querySelectorAl
 const close = async () => { await run(`document.querySelector('dialog[open]')?.close()`); await until(`!document.querySelector('dialog.knowledge-dialog')`) }
 const command = async id => { await run(`document.dispatchEvent(new CustomEvent('mdr-test-command', { detail: {id: ${JSON.stringify(id)}} }))`); await until(`document.querySelector('dialog[open]') && !document.querySelector('dialog[open]').hasAttribute('aria-busy')`) }
 const check = name => { checks++; console.log('PASS ' + name) }
+// The local test service can finish streaming before the entrance animation settles.
+const settled = selector => until(`document.querySelector('${selector}')?.getAnimations().length === 0`)
 const edit = text => run(`__features.documentTools.edit(${JSON.stringify(file)},__features.editor.getContent(),${JSON.stringify(text)})`)
 const select = (from, to) => run(`__features.editor.view.dispatch({selection:{anchor:${from},head:${to}}})`)
 const cfg = (extra = {}) => ({ plantumlUrl: base, provider: 'compatible', endpoint: base + '/v1', model: 'test-model', ...extra })
@@ -62,7 +64,14 @@ app.whenReady().then(async () => {
   await fs.writeFile(file, '# Note\nSome selected text.\n')
   await fs.writeFile(path.join(app.getPath('userData'), 'session.json'), JSON.stringify({ libraryRoot: root, lastFile: file }))
   registerIpc(); registerServiceIpc()
-  ipcMain.removeHandler('dialog:confirm'); ipcMain.handle('dialog:confirm', () => true)
+  const documentPrompts = []
+  let approveDocument = false
+  ipcMain.removeHandler('dialog:confirm')
+  ipcMain.handle('dialog:confirm', (_event, options) => {
+    if (options.okLabel !== '发送全文') return true
+    documentPrompts.push(options)
+    return typeof approveDocument === 'function' ? approveDocument() : approveDocument
+  })
   ipcMain.handle('update:getState', () => ({ status: 'idle', currentVersion: 'test' }))
   ipcMain.handle('plugins:list', () => [])
   ipcMain.handle('plugins:catalog', () => ({source:'bundled',entries:require(path.join(process.cwd(),'resources/plugin-catalog.json')).entries.map(({files,hashes,...entry})=>entry)}))
@@ -111,7 +120,13 @@ app.whenReady().then(async () => {
   check('unconfigured reader opens a local guide, links model settings and restores focus on Escape')
   await run(`__features.getState().collapsed.sidebar=true;__features.getState().collapsed.editor=true;__features.getState().collapsed.outline=true;document.dispatchEvent(new CustomEvent('mdr-test-command',{detail:{id:'toggle-outline'}}));document.dispatchEvent(new CustomEvent('mdr-test-command',{detail:{id:'toggle-outline'}}))`)
   await command('reading-settings')
-  assert.equal(await run(`getComputedStyle(document.querySelector('#preview')).maxWidth`), '1000px')
+  assert.equal(await run(`getComputedStyle(document.querySelector('#preview')).maxWidth`), '800px')
+  assert.deepEqual(await run(`[...document.querySelectorAll('.reading-presets button')].map(b => b.textContent)`), ['680 px', '800 px', '1000 px'])
+  for (const n of [680, 800, 1000]) {
+    await click(n + ' px')
+    assert.equal(await run(`getComputedStyle(document.querySelector('#preview')).maxWidth`), n + 'px')
+    assert.equal(await run(`document.querySelector('.reading-presets button[aria-pressed="true"]').textContent`), n + ' px')
+  }
   await run(`const w=document.querySelector('input[aria-label="最大宽度（像素）"]');w.value='1200';w.dispatchEvent(new Event('input')); const p=document.querySelector('input[aria-label="左右留白（像素）"]');p.value='12';p.dispatchEvent(new Event('input'))`)
   assert.equal(await run(`getComputedStyle(document.querySelector('#preview')).maxWidth`), '1200px')
   assert.equal(await run(`getComputedStyle(document.querySelector('#preview')).paddingLeft`), '12px')
@@ -157,7 +172,8 @@ app.whenReady().then(async () => {
   } finally { standalone.destroy() }
   check('midnight HTML keeps its palette and prints on white paper with a dark backing for Mermaid labels')
   await command('reading-settings'); await click('恢复默认')
-  assert.equal(await run('getComputedStyle(document.querySelector("#preview")).maxWidth'), '1000px')
+  assert.equal(await run('getComputedStyle(document.querySelector("#preview")).maxWidth'), '800px')
+  check('800 px by default and after reset, all three width presets and a custom 1200 px width are available')
   assert.ok(Math.abs((await typography('#preview'))[1]-1.9)<.001)
   await close(); await theme('xuan')
   assert.match((await typography('#preview'))[0], /,\s*serif$/)
@@ -171,6 +187,14 @@ app.whenReady().then(async () => {
   assert.match(await run(`__features.exportHtml()`), /<svg/)
   assert.match(await fs.readFile(file, 'utf8'), /digraph/)
   check('offline WASM renders real DOT; SVG exports without changing Markdown')
+  for (const name of ['dark', 'midnight', 'light']) {
+    await theme(name)
+    await until(`document.querySelector('#preview .code-diagram svg text')`)
+    const filter = await run(`getComputedStyle(document.querySelector('#preview .code-diagram svg')).filter`)
+    if (name === 'light') assert.equal(filter, 'none')
+    else assert.match(filter, /^brightness\(0\.\d+\)$/)
+  }
+  check('dark and midnight soften opaque diagram backgrounds and returning to light restores the original drawing')
   await edit('```dot\nthis is invalid\n```\n\n```plantuml\n@startuml\nBob -> Alice : hello\n@enduml\n```')
   await until(`document.querySelector('#preview').textContent.includes('Graphviz 无法渲染') && document.querySelector('#preview').textContent.includes('配置 PlantUML')`)
   assert.match(await run(`document.querySelector('#preview').textContent`), /Graphviz 无法渲染/)
@@ -233,6 +257,7 @@ app.whenReady().then(async () => {
   assert.equal(await run('window.bad'), undefined)
   assert.equal(imageRequests,0);await run(`document.querySelector('.model-image-load').click()`);await until(`!!document.querySelector('.model-answer img')?.complete`);assert.equal(imageRequests,1)
   check('reply image stays unloaded until clicked, then renders through an intercepted HTTPS image response')
+  await settled('.ai-chat-panel')
   await fs.writeFile(path.join(process.cwd(),'verify/model-chat.png'), (await window.webContents.capturePage()).toPNG())
   check('selection opens a real sidebar and streams Markdown/math; images stay opt-in and model HTML is inert')
   const nFollow = received.length
@@ -261,6 +286,7 @@ app.whenReady().then(async () => {
   assert.ok(await run(`new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(document.querySelector('.translation-popover').getBoundingClientRect().bottom <= innerHeight))))`))
   assert.match(received.at(-1).body.messages[0].content,/English/)
   assert.equal(await run(`document.querySelector('.translation-result').textContent`),'解释：你好')
+  await settled('.translation-popover')
   await fs.writeFile(path.join(process.cwd(),'verify/translation-popover.png'), (await window.webContents.capturePage()).toPNG())
   await run(`__features.editor.typeText('new edit')`)
   await surfaceClick('.translation-popover','替换选文'); await until(`document.querySelector('.translation-popover .model-status').textContent.includes('文档已变化')`)
@@ -289,6 +315,85 @@ app.whenReady().then(async () => {
   assert.equal(requests,nRedirect+1)
   check('failed turns remain retryable and redirect never forwards credentials')
   await closeChat(); mode='normal'; await select(0,0)
+  const beforeDocument = received.length
+  const citeDocument = () => surfaceClick('.ai-chat-panel', '引用全文')
+  const enterQuestion = question => run(`(() => {
+    const field = document.querySelector('.model-composer textarea')
+    field.value = ${JSON.stringify(question)}
+    field.dispatchEvent(new Event('input'))
+  })()`)
+  for (const [text, message] of [['  \n', /为空/], ['文'.repeat(20001), /超过 20000/]]) {
+    await edit(text)
+    await askWithoutSelection()
+    await citeDocument()
+    assert.match(await run(`document.querySelector('.model-chat-guide .model-status').textContent`), message)
+    assert.equal(await run(`!!document.querySelector('.model-source, .model-composer')`), false)
+    await closeChat()
+  }
+  const markdown = '---\ntitle: 全文问询\n---\n# Reader\n**Current** text.\n<!-- comment -->\n'
+  await edit(markdown)
+  await askWithoutSelection()
+  await citeDocument()
+  assert.equal(await run(`document.querySelector('.model-source[open] blockquote').textContent`), markdown)
+  assert.ok(await run(`document.activeElement.matches('.model-composer textarea') && !document.activeElement.value && document.querySelector('.model-composer .model-primary').disabled`))
+  assert.equal(documentPrompts.length, 0)
+  await enterQuestion('主要内容是什么？')
+  await run(`document.querySelector('.model-composer textarea').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',metaKey:true,bubbles:true}))`)
+  await until(`document.querySelector('.ai-chat-panel .model-status').textContent.includes('已取消发送')`)
+  assert.equal(documentPrompts.length, 1)
+  assert.ok(documentPrompts[0].message.includes('Note.md') && documentPrompts[0].message.includes(new URL(base).host) && documentPrompts[0].message.includes('test-model'))
+  assert.equal(await run(`document.activeElement.value`), '主要内容是什么？')
+  assert.equal(received.length, beforeDocument)
+  check('empty and oversized references stay local, full-text preview and cancelling by shortcut send nothing')
+  approveDocument = true
+  await surfaceClick('.ai-chat-panel','发送'); await finishChat()
+  assert.equal(documentPrompts.length, 2)
+  assert.equal(received.length, beforeDocument + 1)
+  assert.equal(received.at(-1).body.messages.length, 3)
+  assert.ok(received.at(-1).body.messages[1].content.includes(markdown))
+  assert.equal(received.at(-1).body.messages[2].content, '主要内容是什么？')
+  assert.ok(!JSON.stringify(received.at(-1).body).includes(file))
+  assert.ok(await run(`[...document.querySelectorAll('.model-output-actions button')].every(b => b.hidden || b.textContent === '复制回答')`))
+  await enterQuestion('还有哪些细节？')
+  await surfaceClick('.ai-chat-panel','发送'); await finishChat()
+  assert.equal(documentPrompts.length, 3)
+  assert.equal(received.at(-1).body.messages.length, 5)
+  check('confirmed document questions include only the previewed Markdown, question and current history, with separate approval for follow-ups')
+  await edit('Updated document.\n')
+  await enterQuestion('改了什么？')
+  await surfaceClick('.ai-chat-panel','发送')
+  assert.match(await run(`document.querySelector('.ai-chat-panel .model-status').textContent`), /文档已修改/)
+  assert.equal(documentPrompts.length, 3)
+  assert.equal(received.length, beforeDocument + 2)
+  await surfaceClick('.ai-chat-panel','新对话')
+  assert.equal(await run(`document.querySelector('.model-source[open] blockquote').textContent`), 'Updated document.\n')
+  await surfaceClick('.ai-chat-panel','发送'); await finishChat()
+  assert.equal(documentPrompts.length, 4)
+  assert.equal(received.at(-1).body.messages.length, 3)
+  assert.match(received.at(-1).body.messages[1].content, /Updated document/)
+  assert.doesNotMatch(JSON.stringify(received.at(-1).body), /Current|全文问询|还有哪些细节/)
+  check('edited documents require a fresh full-text preview and prior history is discarded')
+  const beforeModelSwitch = received.length
+  await enterQuestion('继续解释一下。')
+  approveDocument = async () => {
+    await save(cfg({ scope: 'model', model: 'other-model' }))
+    return true
+  }
+  await surfaceClick('.ai-chat-panel','发送')
+  await until(`document.querySelector('.ai-chat-panel .model-status').textContent.includes('模型已更换，未发送全文')`)
+  assert.match(documentPrompts.at(-1).message, /test-model/)
+  assert.equal(received.length, beforeModelSwitch)
+  assert.equal(await run(`document.querySelector('.model-composer textarea').value`), '继续解释一下。')
+  approveDocument = true
+  await surfaceClick('.ai-chat-panel','发送'); await finishChat()
+  assert.match(documentPrompts.at(-1).message, /other-model/)
+  assert.equal(received.length, beforeModelSwitch + 1)
+  assert.equal(received.at(-1).body.model, 'other-model')
+  assert.equal(received.at(-1).body.messages.length, 5)
+  assert.equal(received.at(-1).body.messages.at(-1).content, '继续解释一下。')
+  approveDocument = false
+  await closeChat(); await save(cfg())
+  check('changing models during full-text confirmation blocks the request until re-confirmed, keeping the same chat history')
   const noSelectionCount = received.length
   const hint = '.selection-actions[role="status"]'
   await select(0, 5)
@@ -460,24 +565,40 @@ app.whenReady().then(async () => {
   await close(); window.setSize(760, 700)
   await until('innerWidth > 0 && innerWidth <= 760 && !document.hidden')
   await command('reading-settings')
+  await settled('dialog.reading-settings')
   assert.ok(await run(`document.querySelector('#preview').getBoundingClientRect().right <= document.querySelector('#preview-scroll').getBoundingClientRect().right + 1`))
   await fs.mkdir(path.join(process.cwd(),'verify'), {recursive:true})
   await fs.writeFile(path.join(process.cwd(),'verify/reading-settings.png'), (await window.webContents.capturePage()).toPNG())
   check('narrow-window reading settings fit without horizontal overflow')
   await close();await select(0,4);await invoke('bundled.ai-chat.explain');await finishChat()
+  await settled('.ai-chat-panel')
   assert.ok(await run(`(() => {const box=document.querySelector('.ai-chat-panel').getBoundingClientRect(), status=document.querySelector('#statusbar').getBoundingClientRect();return box.right<=innerWidth && box.left>=0 && box.bottom<=status.top && box.top>=document.querySelector('#titlebar').getBoundingClientRect().bottom})()`))
   await fs.writeFile(path.join(process.cwd(),'verify/model-chat-narrow.png'),(await window.webContents.capturePage()).toPNG());await closeChat()
   await invoke('bundled.translation.translate');await finishTranslation()
+  await settled('.translation-popover')
   assert.ok(await run(`(() => {const box=document.querySelector('.translation-popover').getBoundingClientRect();return box.left>=0 && box.right<=innerWidth && box.bottom<=innerHeight})()`));await closeTranslation()
   check('narrow-window chat and translation stay within the viewport and keep status controls unobscured')
 
   await select(0, 0)
   await askWithoutSelection()
   assert.ok(await run(`document.querySelector('.ai-chat-panel').scrollWidth <= document.querySelector('.ai-chat-panel').clientWidth`))
-  await run(`__features.openFile(${JSON.stringify(file)})`)
+  const beforeSwitch = received.length
+  await citeDocument()
+  await enterQuestion('请概括文档。')
+  approveDocument = async () => {
+    await run(`__features.openFile(${JSON.stringify(file)})`)
+    return true
+  }
+  await surfaceClick('.ai-chat-panel', '发送')
+  await until(`__features.runtime.currentFile === ${JSON.stringify(file)} && !document.querySelector('.ai-chat-panel')`)
+  approveDocument = false
   assert.equal(await run(`!!document.querySelector('.ai-chat-panel, body.ai-chat-open')`), false)
   await edit('Private selection A.\nFresh selection B.\n')
   await select(0, 19); await invoke('bundled.ai-chat.explain'); await finishChat()
+  assert.equal(received.length, beforeSwitch + 1)
+  assert.match(received.at(-1).body.messages[1].content, /Private selection A/)
+  assert.doesNotMatch(JSON.stringify(received.at(-1).body), /Another document|请概括文档/)
+  check('late full-text confirmation after switching files cannot send either document or carry over history')
   const secondRequests = []
   secondServer = http.createServer(async (req, res) => {
     let body = ''

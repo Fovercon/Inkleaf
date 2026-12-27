@@ -160,6 +160,7 @@ export function registerServiceIpc() {
   ipcMain.handle(CH.modelRun, async (event, input: BoundModelRequest) => {
     trust(event); await load()
     if (!input?.destination || !sameModelDestination(input.destination, settings)) throw new Error('模型服务已更换，请重新选择文字开始会话')
+    if (input.confirmedModel !== undefined && input.confirmedModel !== settings.model) throw new Error('模型已更换，未发送全文。请重新确认发送。')
     const payload = modelPayload(settings, input)
     if (!settings.endpoint || !settings.model) throw new Error('请先配置模型服务地址和模型名称')
     return requestCompletion(event, { ...settings, key }, payload, input.id)

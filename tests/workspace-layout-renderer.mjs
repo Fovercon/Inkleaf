@@ -68,6 +68,13 @@ app.whenReady().then(async()=>{
   return {backlinks:[],mentions:Array.from({length:13},(_,i)=>({path:path.join(lib,'a-very-long-folder-name-'.repeat(14),'source-'+i+'.md'),line:1,context:'上下文'.repeat(160)+'<br>第二行\n第三行'}))}
  })
  await launch();const before=await measure();await run('__layout.previewScroll.scrollTop=500')
+ await until('document.querySelector("#preview-pane.scrolled") && getComputedStyle(document.querySelector("#preview-pane > .pane-heading")).boxShadow!=="none"')
+ for (const selector of ['#preview-scroll', '.cm-scroller', '#sidebar #file-tree']) {
+   const scrollbar=await run('(()=>{const el=document.querySelector('+JSON.stringify(selector)+');const style=getComputedStyle(el,"::-webkit-scrollbar");return [style.width,style.height,getComputedStyle(el,"::-webkit-scrollbar-thumb").backgroundColor]})()')
+   assert.deepEqual(scrollbar.slice(0,2),['6px','6px'])
+   assert.match(scrollbar[2], /(?:rgba\(.+, 0\.|\/ 0\.)/, 'The idle scrollbar thumb should be translucent')
+ }
+ checks.push('6px translucent scrollbars and a reading header shadow on scroll')
  mode='long';release();await until('document.querySelectorAll(".backlink-item").length===13')
  const after=await measure();assert.ok(Math.abs(after.preview-before.preview)<=1,JSON.stringify({before,after}));assert.ok(after.right<=420&&after.preview>=200);assert.ok(after.height<=before.height*1.05)
  assert.equal(await run('document.querySelector(".bl-context").textContent.includes("<br>")'),false)
@@ -239,7 +246,11 @@ app.whenReady().then(async()=>{
    assert.equal(await run('__layout.getState().layoutMode'),name)
  }
  const visible = selector => run('!!document.querySelector('+JSON.stringify(selector)+').offsetWidth')
- const panes = () => Promise.all(['#sidebar','#editor-pane','#preview-pane','#outline-pane','#backlink-pane'].map(visible))
+ const railsSettled = () => until('[...document.querySelectorAll("#sidebar.pane-collapsed, #right-panes.pane-collapsed")].every(el => el.offsetWidth === 0)')
+ const panes = async () => {
+   await railsSettled()
+   return Promise.all(['#sidebar','#editor-pane','#preview-pane','#outline-pane','#backlink-pane'].map(visible))
+ }
  const original = await run('__layout.getState().widths')
  mode='empty'
  win.showInactive()
@@ -316,6 +327,15 @@ app.whenReady().then(async()=>{
  checks.push('immersive controls hide, reveal at the top edge and via F6, preserve geometry and progress, and respect Escape in the layout menu')
  assert.deepEqual(await panes(),[true,false,true,true,false])
  assert.ok(await run('__layout.previewScroll.scrollTop>1000'))
+ assert.ok(await run('document.querySelector("#btn-file-menu").hidden && document.querySelector("#library-file-menu").offsetWidth>0'))
+ await run('document.querySelector("#library-file-menu").focus()')
+ await press(' ',32)
+ await until('document.activeElement.id==="btn-open-file"')
+ await press('ArrowDown',40)
+ assert.equal(await run('document.activeElement.id'),'btn-new-file')
+ await press('Escape',27)
+ await until('document.activeElement.id==="library-file-menu" && !document.querySelector("#file-menu:popover-open")')
+ checks.push('the shared file menu follows the library and Escape returns to its active trigger')
  await run('__layout.previewScroll.scrollTop=__layout.previewScroll.scrollHeight')
  await until('document.querySelector("#reading-progress progress").value===100')
  await click('#btn-home')
@@ -336,6 +356,7 @@ app.whenReady().then(async()=>{
  assert.ok(await run('document.getElementById("backlink-pane").offsetHeight<=46'))
  assert.ok(await run('document.getElementById("backlink-count").textContent==="0" && document.getElementById("backlink-count").offsetWidth>0'))
  await click('#right-rail-collapse')
+ assert.ok(await run('document.querySelector("#right-panes").inert && !document.querySelector("#right-rail-expand").hidden'))
  assert.deepEqual(await panes(),[true,false,true,false,false])
  await click('#right-rail-expand')
  await until('document.querySelector("#backlink-list.no-relations")')
@@ -363,8 +384,12 @@ app.whenReady().then(async()=>{
      await click('#sidebar-expand')
      assert.ok(await visible('#sidebar'))
      assert.equal(await run('document.activeElement.id'),'sidebar-collapse')
+     assert.ok(await run('document.querySelector("#btn-file-menu").hidden && document.querySelector("#library-file-menu").offsetWidth>=28'))
      await click('#sidebar-collapse')
      assert.equal(await run('document.activeElement.id'),'sidebar-expand')
+     assert.ok(await visible('#btn-file-menu'))
+     assert.ok(await run('document.querySelector("#sidebar").inert'))
+     await railsSettled()
      assert.equal(await visible('#sidebar'),false)
      await run('document.querySelector("#sidebar-expand").dispatchEvent(new MouseEvent("click",{bubbles:true,detail:1}))')
      assert.ok(await visible('#sidebar'))
@@ -413,6 +438,7 @@ app.whenReady().then(async()=>{
  await fs.writeFile(sample,'# Typography\n\n[Top](#typography)\n\n> [!NOTE]\n> **Bold text**\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\n'+'Paragraph.\n\n'.repeat(80))
  await openOutlineFile(sample)
  await until('__layout.previewScroll.scrollTop===0 && __layout.editor.lineAtTop()===1')
+ await until('getComputedStyle(document.querySelector("#preview-pane > .pane-heading")).boxShadow==="none"')
  checks.push('opening a fresh document after a scrolled one starts both panes at the first line')
  await until('!!document.querySelector(".cm-md-heading") && !!document.querySelector("#preview .md-callout") && !!document.querySelector("#preview th")')
  assert.ok(await run('["#preview th","#preview td"].every(s=>{const t=getComputedStyle(document.querySelector(s));return t.borderLeftWidth==="0px" && t.borderRightWidth==="0px" && parseFloat(t.borderBottomWidth)>0})'))
@@ -443,12 +469,23 @@ app.whenReady().then(async()=>{
    return [paint(style.color), background]
  }
  const colors = (label, panel) => run('('+visibleColors.toString()+')('+JSON.stringify(label)+','+JSON.stringify(panel)+')')
+ await run('document.dispatchEvent(new CustomEvent("mdr-test-palette",{detail:{mode:"files"}}))')
+ await until('document.activeElement.matches(".palette-input")')
+ const dialogFont = await run('getComputedStyle(document.querySelector("#palette-title")).font')
+ assert.ok(await run('document.querySelector(".palette-close").offsetWidth>=32'))
+ await click('.palette-close')
+ assert.equal(await run('!!document.querySelector(".palette-overlay")'),false)
  await run('document.getElementById("btn-settings").focus();document.getElementById("btn-settings").click()')
  await until('document.activeElement.matches("#app-settings input[name=theme]:checked")')
+ for (const title of ['#settings-heading','#pc-heading','#ink-update-label']) {
+   assert.equal(await run('getComputedStyle(document.querySelector('+JSON.stringify(title)+')).font'),dialogFont,title)
+ }
  assert.ok(await run('document.querySelector(".system-swatch").textContent === (matchMedia("(prefers-color-scheme: dark)").matches ? "深色" : "浅色")'))
  for (const theme of ['light','sepia','green','xuan','mist','dark','midnight']) {
    await run('document.querySelector('+JSON.stringify('#app-settings input[value="'+theme+'"]')+').click()')
    assert.equal(await run('document.body.dataset.theme'),theme)
+   const tick = await run('(()=>{const swatch=document.querySelector(".theme-options :checked + .theme-swatch");const mark=getComputedStyle(swatch,"::after");return [mark.backgroundColor,getComputedStyle(swatch).backgroundColor]})()')
+   assert.ok(contrast(tick) >= 4.5, theme + ' swatch check ' + tick)
    assert.equal(await run('__layout.editor.dark'),theme==='dark'||theme==='midnight')
    assert.equal(await run('getComputedStyle(document.querySelector(".cm-md-heading")).textDecorationLine'),'none')
    assert.equal(await run('getComputedStyle(document.querySelector("#preview .md-callout")).getPropertyValue("--callout-tint").trim()'),theme==='dark'||theme==='midnight'?'14%':'7%')
@@ -458,7 +495,8 @@ app.whenReady().then(async()=>{
      ['#editor-pane .pane-heading','#editor-pane'],['#editor-pane .pane-heading small','#editor-pane'],
      ['.cm-md-mark','#editor-pane'],
      ['.cm-lineNumbers .cm-gutterElement:not(:first-child):not(.cm-activeLineGutter)','#editor-pane'],
-     ['#preview a','#preview-pane'],
+     ['#preview a','#preview-pane'], ['#ink-update-description','.ink-update-panel'],
+     ['.ink-update-footer p','.ink-update-footer'],['#layout-menu h2','#layout-menu'],
    ]) {
      const pair = await colors(label,panel)
      assert.ok(contrast(pair) >= 4.5, theme + ' ' + label + ' ' + pair)
@@ -478,7 +516,7 @@ app.whenReady().then(async()=>{
    assert.ok(contrast(saved)>=4.5, theme + ' saved ' + saved)
    assert.equal(await run('document.querySelector("#save-retry").hidden'),true)
  }
- checks.push('all seven palettes keep headings, line numbers, links, library actions, shortcuts and save status legible')
+ checks.push('all seven palettes keep headings, update notes, line numbers, links, library actions, shortcuts and save status legible')
  assert.ok(await run('document.getElementById("settings-reading").hidden && !document.getElementById("btn-reading-settings").hidden'))
  await run('document.getElementById("app-settings").hidePopover()')
  await click('#btn-home')
@@ -494,6 +532,8 @@ app.whenReady().then(async()=>{
  await until('document.activeElement.id==="settings-reading"')
  await press(' ',32)
  await until('document.querySelector("dialog.reading-settings[open]") && !document.querySelector("#app-settings:popover-open")')
+ assert.equal(await run('getComputedStyle(document.querySelector(".tool-header h2")).font'),dialogFont)
+ checks.push('search, settings, plugin, update and reading dialogs share a title style and search closes with the corner button')
  await press('Escape',27)
  await until('!document.querySelector("dialog[open]") && document.activeElement.id==="btn-settings"')
  await press(' ',32)
@@ -511,6 +551,11 @@ app.whenReady().then(async()=>{
  await press('Escape',27)
  await until('!document.querySelector("#app-settings:popover-open") && document.activeElement.id==="btn-settings"')
  checks.push('settings follows system, supports native radio arrow keys and returns focus from reading layout and Escape')
+ await win.webContents.debugger.sendCommand('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]})
+ await click('#btn-settings')
+ assert.ok(await run('getComputedStyle(document.querySelector("#app-settings")).animationName==="none" && getComputedStyle(document.querySelector("#sidebar")).transitionDuration==="0s"'))
+ await click('.settings-close')
+ checks.push('reduced motion skips popover animations and rail transitions')
 
  await fs.mkdir(path.join(process.cwd(),'verify'),{recursive:true});await fs.writeFile(path.join(process.cwd(),'verify','workspace-layout.png'),(await win.webContents.capturePage()).toPNG())
  console.log('LAYOUT_UI PASS '+JSON.stringify({checks}));clearTimeout(timer);finish(0)

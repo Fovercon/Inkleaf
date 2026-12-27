@@ -60,6 +60,11 @@ try {
   const afterDiagram = await invoke('get');assert.equal(afterDiagram.endpoint,settings.endpoint);assert.equal(afterDiagram.provider,'compatible');assert.equal(afterDiagram.hasKey,true);assert.equal(afterDiagram.diagramProvider,'kroki')
   await invoke('save',{...settings,scope:'model',model:'updated',plantumlUrl:'https://stale.example/plantuml'})
   const afterModel=await invoke('get');assert.equal(afterModel.plantumlUrl,'https://kroki.io');assert.equal(afterModel.diagramProvider,'kroki');assert.equal(afterModel.model,'updated');assert.equal(afterModel.hasKey,true)
+  const documentQuestion = { ...request, action: 'chat', text: '# Document', question: 'Why?' }
+  await assert.rejects(() => invoke('model', { ...documentQuestion, confirmedModel: settings.model }), /模型已更换，未发送全文/)
+  assert.equal(await invoke('model', { ...documentQuestion, confirmedModel: afterModel.model }), 'test output')
+  assert.equal(await invoke('model', request), 'test output')
+  console.log('PASS a model switch invalidates only stale full-text approvals on the same endpoint')
   restart();assert.equal((await invoke('get')).diagramProvider,'kroki');assert.equal((await invoke('get')).hasKey,true)
   console.log('PASS independent settings scopes preserve unrelated configuration and encrypted credentials across restart')
   await assert.rejects(() => invoke('save', { ...settings, scope: 'credential', endpoint: 'https://stale.example/v1' }), /已变更/)
