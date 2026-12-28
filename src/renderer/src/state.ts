@@ -120,8 +120,30 @@ export function getState(): UiState {
   return state
 }
 
+// All UI preferences share one record. A later successful write (including
+// a scroll or pane change) also persists any previously unsaved changes.
+const saveListeners = new Set<(saved: boolean) => void>()
+let lastSave: boolean | undefined
+
+export function onPreferenceSave(listener: (saved: boolean) => void) {
+  saveListeners.add(listener)
+  if (lastSave !== undefined) listener(lastSave)
+}
+
 export function saveState() {
-  localStorage.setItem(KEY, JSON.stringify(state))
+  const value = JSON.stringify(state)
+  let saved = true
+  try {
+    localStorage.setItem(KEY, value)
+  } catch {
+    // Storage may be blocked or full. Keep the running session usable.
+    saved = false
+  }
+  if (lastSave !== saved) {
+    lastSave = saved
+    for (const listener of saveListeners) listener(saved)
+  }
+  return saved
 }
 
 // runtime (non-persisted) context for the current session

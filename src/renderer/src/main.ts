@@ -16,6 +16,7 @@ import { EditorPane, SaveConflict, writeDraft } from './editor'
 import { clearPreview, renderPreview, ensurePreview, snapshotForExport, handleLinkClick, setTaskToggleHandler, onPreviewRendered } from './preview'
 import { DocumentOutline } from './outline'
 import { setupSync } from './syncScroll'
+import { preserveReadingPosition } from './readingPosition'
 import { setupLightbox } from './lightbox'
 import { openPalette } from './commandPalette'
 import { buildStandaloneHtml, chooseDiagramFallback } from './export'
@@ -41,7 +42,7 @@ import { normalizeLibraryRoot, recentLibraryRoots, rememberLibrary, saveLibraryW
 import { openAdvancedSearch, openTagRename } from './searchTools'
 import { revealSearchResult, verifySearchRevision } from './searchResult'
 import type { SearchMatch } from '../../shared/knowledge'
-import { setupReadingSettings, openReadingSettings } from './readingSettings'
+import { setupReadingSettings, openReadingSettings, setupPreferenceFeedback } from './readingSettings'
 import { openDocumentTools } from './toolMenu'
 import { element } from './toolDialog'
 import { registerPanel, listPanels, getPanel, attachPanelResizers, fitWorkspace, type PanelDef, type PanelSlot } from './panels'
@@ -140,15 +141,7 @@ let modelDocument: string | null | undefined
 let preferredRail: PanelSlot | undefined
 
 function keepReadingPosition(change: () => void) {
-  // Preserve the first visible paragraph across layout and typography changes.
-  const top = previewScroll.getBoundingClientRect().top
-  let anchor = previewScroll.scrollTop > 0 && previewScroll.clientHeight ? preview.firstElementChild : null
-  while (anchor && anchor.getBoundingClientRect().bottom <= top) anchor = anchor.nextElementSibling
-  const offset = anchor ? anchor.getBoundingClientRect().top - top : 0
-  change()
-  if (anchor && previewScroll.clientHeight) {
-    previewScroll.scrollTop += anchor.getBoundingClientRect().top - previewScroll.getBoundingClientRect().top - offset
-  }
+  preserveReadingPosition(previewScroll, preview, change)
 }
 
 function applyWorkspaceMode() {
@@ -1270,6 +1263,7 @@ function registerBuiltinCommands() {
 }
 
 function setupAppSettings() {
+  setupPreferenceFeedback()
   const trigger = $('#btn-settings'), popover = $('#app-settings')
   setupAppearancePicker(popover, change => positionPanes(() => keepReadingPosition(change), true))
   for (const panel of document.querySelectorAll<HTMLElement>('.settings-popover')) {

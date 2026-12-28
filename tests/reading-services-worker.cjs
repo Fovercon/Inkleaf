@@ -103,6 +103,8 @@ app.whenReady().then(async () => {
     assert.ok(await run(`document.activeElement.matches('#ai-chat-panel') && !!document.querySelector('.model-chat-guide') &&
       document.querySelector('#btn-ai-reader').getAttribute('aria-expanded') === 'true' &&
       !document.querySelector('.ai-chat-panel :is(textarea, .model-source, .model-message), .selection-actions')`))
+    assert.ok(await run(`['.model-chat-guide h2', '.ai-chat-panel .model-surface-header > strong'].every(selector =>
+      getComputedStyle(document.querySelector(selector)).fontFamily === getComputedStyle(document.querySelector('#settings-heading')).fontFamily)`))
   }
   await askWithoutSelection()
   await until(`document.querySelector('.ai-chat-panel .model-connection')?.textContent.includes('配置服务')`)
@@ -282,6 +284,7 @@ app.whenReady().then(async () => {
   const exportInput = await focusTestWindow()
   try {
     await require('./export-renderer-checks.cjs')({ run, until, click, edit, save, cfg, file, temporary, svg, check })
+    await require('./diagram-theme-checks.cjs')({ run, until, edit, theme, input: exportInput, temporary, check })
   } finally {
     exportInput.detach()
   }

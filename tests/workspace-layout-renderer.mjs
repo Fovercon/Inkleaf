@@ -478,6 +478,8 @@ app.whenReady().then(async()=>{
  await switchLayout('custom')
  checks.push('layout profiles retain manual changes across restart, compress empty links and fit narrow windows')
 
+ await require(path.join(process.cwd(),'tests','reading-position-checks.cjs'))({lib,openOutlineFile,run,click,switchLayout,checks})
+
  const sample=path.join(lib,'Typography.md')
  await fs.writeFile(sample,'# Typography\n\n[Top](#typography)\n\n> [!NOTE]\n> **Bold text**\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\n~~~js\nconst n = 1\n~~~\n\n'+'Paragraph.\n\n'.repeat(80))
  await openOutlineFile(sample)
