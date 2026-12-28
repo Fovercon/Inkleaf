@@ -122,6 +122,15 @@ window.pluginCenterTest = (async () => {
     assert(document.querySelectorAll('.pc-row[tabindex="0"]').length === 1, 'List has multiple tab stops')
     assert(!inspector().textContent!.includes('随墨页更新'), 'External plugin described as built-in')
   })
+  await check('plugin details follow the same typeface as the dialog in both styles', () => {
+    const heading = inspector().querySelector('.pc-detail-head h2')!
+    for (const style of ['classic', 'modern']) {
+      document.body.dataset.style = style
+      const font = getComputedStyle(heading).fontFamily
+      assert(font === getComputedStyle(document.getElementById('pc-heading')!).fontFamily, style + ' heading mismatch')
+      assert(font.endsWith(style === 'classic' ? ', serif' : 'sans-serif'), style + ' heading font')
+    }
+  })
   await check('registered enable, pending lock, failure and retry work through real buttons', async () => {
     let release!: () => void
     gate = new Promise(resolve => { release = resolve })

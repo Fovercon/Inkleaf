@@ -1,5 +1,28 @@
 import '../styles/readingSettings.css'
-import { getState, readingDefaults, runtime, saveState, type ReadingFont } from './state'
+import { getState, onPreferenceSave, readingDefaults, runtime, saveState, type ReadingFont } from './state'
+
+export function setupPreferenceFeedback() {
+  for (const group of document.querySelectorAll<HTMLElement>('.preference-save')) {
+    const message = group.querySelector<HTMLElement>('[role=status]')!
+    const retry = group.querySelector<HTMLButtonElement>('button')!
+    const panel = group.closest<HTMLElement>('.settings-popover')!
+    const normal = panel.id === 'reading-settings' ? '已自动保存' : ''
+    onPreferenceSave(saved => {
+      const hadFocus = document.activeElement === retry
+      message.textContent = saved ? normal : '设置未保存'
+      retry.hidden = saved
+      if (saved && hadFocus) {
+        panel.querySelector<HTMLInputElement>('input[type=radio]:checked')?.focus({ preventScroll: true })
+      }
+    })
+    retry.onclick = () => {
+      message.textContent = saveState() ? '设置已保存' : '仍未保存'
+    }
+    panel.addEventListener('beforetoggle', event => {
+      if (event.newState === 'closed' && retry.hidden) message.textContent = normal
+    })
+  }
+}
 
 /** The command palette and the home page have no direct popover invoker. */
 export function openReadingSettings() {
