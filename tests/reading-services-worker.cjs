@@ -179,7 +179,7 @@ app.whenReady().then(async () => {
   assert.deepEqual(await typography('#preview'), picked)
   assert.equal(await run('document.body.dataset.theme'), 'midnight')
   assert.equal(await run('__features.editor.dark'), true)
-  await edit('```mermaid\nflowchart LR\nA --> B\n```')
+  await edit('<mark>[重点](#section)</mark>\n\n```mermaid\nflowchart LR\nA --> B\n```')
   await until('document.querySelector("#preview .mermaid-block svg")')
   const exported = await run('__features.exportHtml()')
   assert.match(exported, /<body data-theme="midnight" data-style="modern" data-accent="theme" data-texture="off">/)
@@ -218,6 +218,13 @@ app.whenReady().then(async () => {
     const target = path.join(temporary, 'inkstone.html')
     await fs.writeFile(target, inkstone)
     await book.loadFile(target)
+    const linkStyle = `(() => {
+      const link = getComputedStyle(document.querySelector('#preview mark a'))
+      return [link.color, link.textDecorationLine]
+    })()`
+    const markedLink = await book.webContents.executeJavaScript(linkStyle)
+    assert.deepEqual(markedLink, await run(linkStyle))
+    assert.equal(markedLink[1], 'underline')
     const render = () => book.webContents.executeJavaScript('[getComputedStyle(document.body).backgroundImage,getComputedStyle(document.body).backgroundColor,getComputedStyle(document.body).getPropertyValue("--accent").trim()]')
     const [grain, paper, accent] = await render()
     assert.match(grain, /feTurbulence/)

@@ -198,6 +198,7 @@ app.whenReady().then(async () => {
     await clickConflict(window, '另存草稿副本…'); await close
     assert.match(context.files.get(context.copyTarget), /RESCUE/); assert.equal(context.files.has(B),false)
     assert.deepEqual((await snapshot(window)).paths, [A])
+    assert.equal(await run(window, `JSON.parse(localStorage.getItem('mdr.ui.v1')).recentOpenedAt[${JSON.stringify(B)}]`), undefined)
   })
   await scenario('opening-an-externally-removed-inactive-draft-keeps-buffer-until-copied', { libraryRoot: ROOT, lastFile: A }, async (window, context) => {
     await open(window, B, true)
@@ -237,6 +238,9 @@ app.whenReady().then(async () => {
   })
   await scenario('atomic-file-recreation-resumes-a-draft-and-refreshes-an-open-conflict', { libraryRoot: ROOT, lastFile: A }, async (window, context) => {
     const baseline = context.files.get(A)
+    const recentDate = () => run(window, `JSON.parse(localStorage.getItem('mdr.ui.v1')).recentOpenedAt[${JSON.stringify(A)}]`)
+    const openedAt = await recentDate()
+    assert.ok(openedAt > 0)
     await type(window, ' LOCAL')
     context.files.delete(A)
     window.webContents.send('doc-regression:fs', { path: A, event: 'unlink' })
@@ -244,6 +248,7 @@ app.whenReady().then(async () => {
     context.files.set(A, baseline)
     window.webContents.send('doc-regression:fs', { path: A, event: 'add' })
     await delay(window); await idle(window)
+    assert.equal(await recentDate(), openedAt, 'a retained draft must keep its original opening time after recreation')
     assert.equal(await run(window, "document.getElementById('save-retry').hidden"), true)
     await delay(window, 2100)
     assert.match(context.files.get(A), /LOCAL/)
