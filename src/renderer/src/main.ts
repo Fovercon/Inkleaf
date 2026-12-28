@@ -7,14 +7,16 @@ import { getState, saveState, runtime, PaneKey, ThemePref } from './state'
 import { baseName, documentRoot } from './util'
 import { recentDocuments } from './recentDocuments'
 import { renderHomeActivity } from './home'
-import { applyTheme, setTheme, onThemeChange, isDark, setupThemePicker } from './theme'
+import { applyTheme, setTheme, onThemeChange, isDark } from './theme'
+import { setupAppearancePicker } from './appearancePicker'
 import { themes } from '../../shared/themes'
 import { FileTree } from './fileTree'
 import { reviewSaveConflict, ConflictDeferred } from './saveConflictDialog'
 import { EditorPane, SaveConflict, writeDraft } from './editor'
-import { clearPreview, renderPreview, ensurePreview, snapshotForExport, handleLinkClick, setTaskToggleHandler, onPreviewRendered } from './preview'
+import { clearPreview, currentPreviewSignal, renderPreview, ensurePreview, snapshotForExport, handleLinkClick, setTaskToggleHandler, onPreviewRendered } from './preview'
 import { DocumentOutline } from './outline'
 import { setupSync } from './syncScroll'
+import { preserveReadingPosition } from './readingPosition'
 import { setupLightbox } from './lightbox'
 import { openPalette } from './commandPalette'
 import { buildStandaloneHtml, chooseDiagramFallback } from './export'
@@ -40,7 +42,7 @@ import { normalizeLibraryRoot, recentLibraryRoots, rememberLibrary, saveLibraryW
 import { openAdvancedSearch, openTagRename } from './searchTools'
 import { revealSearchResult, verifySearchRevision } from './searchResult'
 import type { SearchMatch } from '../../shared/knowledge'
-import { setupReadingSettings, openReadingSettings } from './readingSettings'
+import { setupReadingSettings, openReadingSettings, setupPreferenceFeedback } from './readingSettings'
 import { openDocumentTools } from './toolMenu'
 import { element } from './toolDialog'
 import { registerPanel, listPanels, getPanel, attachPanelResizers, fitWorkspace, type PanelDef, type PanelSlot } from './panels'
@@ -139,15 +141,7 @@ let modelDocument: string | null | undefined
 let preferredRail: PanelSlot | undefined
 
 function keepReadingPosition(change: () => void) {
-  // Preserve the first visible paragraph across layout and typography changes.
-  const top = previewScroll.getBoundingClientRect().top
-  let anchor = previewScroll.scrollTop > 0 && previewScroll.clientHeight ? preview.firstElementChild : null
-  while (anchor && anchor.getBoundingClientRect().bottom <= top) anchor = anchor.nextElementSibling
-  const offset = anchor ? anchor.getBoundingClientRect().top - top : 0
-  change()
-  if (anchor && previewScroll.clientHeight) {
-    previewScroll.scrollTop += anchor.getBoundingClientRect().top - previewScroll.getBoundingClientRect().top - offset
-  }
+  preserveReadingPosition(previewScroll, preview, change)
 }
 
 function applyWorkspaceMode() {
@@ -1269,8 +1263,9 @@ function registerBuiltinCommands() {
 }
 
 function setupAppSettings() {
+  setupPreferenceFeedback()
   const trigger = $('#btn-settings'), popover = $('#app-settings')
-  const choices = setupThemePicker($('#app-settings .theme-options'))
+  setupAppearancePicker(popover, change => positionPanes(() => keepReadingPosition(change), true))
   for (const panel of document.querySelectorAll<HTMLElement>('.settings-popover')) {
     const align = () => {
       const reading = $('#btn-reading-settings')
@@ -1299,9 +1294,6 @@ function setupAppSettings() {
       if (panel.id === 'reading-settings') observer.observe(previewScroll)
     })
   }
-  popover.addEventListener('beforetoggle', () => {
-    for (const choice of choices) choice.autofocus = choice.checked
-  })
   const open = (showDialog: () => void) => {
     popover.hidePopover()
     trigger.focus()
@@ -1574,8 +1566,11 @@ async function boot() {
     clearTimeout(pluginRenderTimer)
     // Wait for activation to settle before rendering newly registered hooks.
     if (pluginSnapshot().some(plugin => plugin.state === 'activating')) return
+    // A newer preview already uses these hooks. Replacing it would drop the user's selection.
+    const signal = currentPreviewSignal()
+    if (!signal) return
     pluginRenderTimer = setTimeout(() => {
-      if (runtime.currentFile) void renderPreview(previewScroll, preview, editor.getContent(), runtime.currentFile)
+      if (!signal.aborted && runtime.currentFile) void renderPreview(previewScroll, preview, editor.getContent(), runtime.currentFile)
     }, 50)
   })
   applyTheme()

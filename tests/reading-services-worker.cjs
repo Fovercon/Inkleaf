@@ -103,6 +103,8 @@ app.whenReady().then(async () => {
     assert.ok(await run(`document.activeElement.matches('#ai-chat-panel') && !!document.querySelector('.model-chat-guide') &&
       document.querySelector('#btn-ai-reader').getAttribute('aria-expanded') === 'true' &&
       !document.querySelector('.ai-chat-panel :is(textarea, .model-source, .model-message), .selection-actions')`))
+    assert.ok(await run(`['.model-chat-guide h2', '.ai-chat-panel .model-surface-header > strong'].every(selector =>
+      getComputedStyle(document.querySelector(selector)).fontFamily === getComputedStyle(document.querySelector('#settings-heading')).fontFamily)`))
   }
   await askWithoutSelection()
   await until(`document.querySelector('.ai-chat-panel .model-connection')?.textContent.includes('配置服务')`)
@@ -180,7 +182,7 @@ app.whenReady().then(async () => {
   await edit('```mermaid\nflowchart LR\nA --> B\n```')
   await until('document.querySelector("#preview .mermaid-block svg")')
   const exported = await run('__features.exportHtml()')
-  assert.match(exported, /<body data-theme="midnight">/)
+  assert.match(exported, /<body data-theme="midnight" data-style="modern" data-accent="theme" data-texture="off">/)
   assert.match(exported, /--reading-line-height:\s*2\.2/)
   const standalone = new BrowserWindow({show:false,webPreferences:{sandbox:true}})
   try {
@@ -200,11 +202,39 @@ app.whenReady().then(async () => {
   check('800 px by default and after reset, all three width presets and a custom 1200 px width are available')
   assert.ok(Math.abs((await typography('#preview'))[1]-1.9)<.001)
   await closeReading(); await theme('xuan')
+  assert.match((await typography('#preview'))[0], /sans-serif$/)
+  await run('document.querySelector("#btn-settings").click()')
+  const appearance = value => run(`document.querySelector('#app-settings input[value="${value}"]').click()`)
+  await appearance('classic')
+  await run('document.querySelector("#paper-texture").click()')
+  await appearance('ochre')
+  await theme('inkstone')
+  await until('document.querySelector("#preview .mermaid-block svg")')
   assert.match((await typography('#preview'))[0], /,\s*serif$/)
+  const inkstone = await run('__features.exportHtml()')
+  assert.match(inkstone, /<body data-theme="inkstone" data-style="classic" data-accent="ochre" data-texture="on">/)
+  const book = new BrowserWindow({show:false,webPreferences:{sandbox:true}})
+  try {
+    const target = path.join(temporary, 'inkstone.html')
+    await fs.writeFile(target, inkstone)
+    await book.loadFile(target)
+    const render = () => book.webContents.executeJavaScript('[getComputedStyle(document.body).backgroundImage,getComputedStyle(document.body).backgroundColor,getComputedStyle(document.body).getPropertyValue("--accent").trim()]')
+    const [grain, paper, accent] = await render()
+    assert.match(grain, /feTurbulence/)
+    assert.equal(paper, await run('getComputedStyle(document.body).backgroundColor'))
+    assert.equal(accent, await run('getComputedStyle(document.body).getPropertyValue("--accent").trim()'))
+    book.webContents.debugger.attach('1.3')
+    await book.webContents.debugger.sendCommand('Emulation.setEmulatedMedia',{media:'print'})
+    assert.deepEqual((await render()).slice(0,2), ['none','rgb(255, 255, 255)'])
+  } finally { book.destroy() }
   await theme('mist')
+  assert.match((await typography('#preview'))[0], /,\s*serif$/)
+  await appearance('modern')
+  await appearance('theme')
+  await run('document.querySelector("#app-settings .settings-close").click()')
   assert.match((await typography('#preview'))[0], /sans-serif$/)
   await theme('light')
-  check('live typography survives reload and exports, reset restores theme-specific fonts')
+  check('style is independent of paper, exported HTML carries every appearance choice, print omits texture')
   await edit('   ')
   await until(`!document.getElementById('preview').firstElementChild`)
   await openReading()
@@ -218,14 +248,14 @@ app.whenReady().then(async () => {
   assert.match(await run(`__features.exportHtml()`), /<svg/)
   assert.match(await fs.readFile(file, 'utf8'), /digraph/)
   check('offline WASM renders real DOT; SVG exports without changing Markdown')
-  for (const name of ['dark', 'midnight', 'light']) {
+  for (const name of ['dark', 'midnight', 'inkstone', 'light']) {
     await theme(name)
     await until(`document.querySelector('#preview .code-diagram svg text')`)
     const filter = await run(`getComputedStyle(document.querySelector('#preview .code-diagram svg')).filter`)
     if (name === 'light') assert.equal(filter, 'none')
     else assert.match(filter, /^brightness\(0\.\d+\)$/)
   }
-  check('dark and midnight soften opaque diagram backgrounds and returning to light restores the original drawing')
+  check('all three night papers soften opaque diagram backgrounds and returning to light restores the original drawing')
   await edit('```dot\nthis is invalid\n```\n\n```plantuml\n@startuml\nBob -> Alice : hello\n@enduml\n```')
   await until(`document.querySelector('#preview').textContent.includes('Graphviz 无法渲染') && document.querySelector('#preview').textContent.includes('配置 PlantUML')`)
   assert.match(await run(`document.querySelector('#preview').textContent`), /Graphviz 无法渲染/)
@@ -254,6 +284,7 @@ app.whenReady().then(async () => {
   const exportInput = await focusTestWindow()
   try {
     await require('./export-renderer-checks.cjs')({ run, until, click, edit, save, cfg, file, temporary, svg, check })
+    await require('./diagram-theme-checks.cjs')({ run, until, edit, theme, input: exportInput, temporary, check })
   } finally {
     exportInput.detach()
   }
@@ -719,13 +750,24 @@ app.whenReady().then(async () => {
   await edit('# Reader\nA **bold idea** for selection.\n')
   await until(`!!document.querySelector('#preview strong')`)
   const beforeReaderClick = received.length
-  const readerButton = await run(`(() => {
+  // A document render can finish before the plugin refresh timer fires, e.g. at startup.
+  const { readerButton, connected, selection } = await run(`(async () => {
+    window.ink.disable('bundled.graphviz')
+    await window.ink.enable('bundled.graphviz')
+    await __features.render()
+    const strong = document.querySelector('#preview strong')
     const range = document.createRange()
-    range.selectNodeContents(document.querySelector('#preview strong'))
+    range.selectNodeContents(strong)
     getSelection().removeAllRanges(); getSelection().addRange(range)
+    await new Promise(resolve => setTimeout(resolve, 100))
     const rect = document.getElementById('btn-ai-reader').getBoundingClientRect()
-    return { x: Math.round(rect.x + rect.width / 2), y: Math.round(rect.y + rect.height / 2) }
+    return {
+      readerButton: { x: Math.round(rect.x + rect.width / 2), y: Math.round(rect.y + rect.height / 2) },
+      connected: strong.isConnected, selection: getSelection().toString(),
+    }
   })()`)
+  assert.equal(connected, true, 'a delayed plugin refresh replaced the newer preview')
+  assert.equal(selection, 'bold idea')
   const clickReader = async () => {
     for (const type of ['mousePressed', 'mouseReleased']) {
       await input.sendCommand('Input.dispatchMouseEvent', { ...readerButton, type, button: 'left', clickCount: 1 })

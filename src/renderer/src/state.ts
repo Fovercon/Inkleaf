@@ -1,4 +1,4 @@
-import { isThemePreference, type ThemePref } from '../../shared/themes'
+import { accents, isDarkTheme, isThemePreference, type Accent, type ReadingStyle, type ResolvedTheme, type ThemePref } from '../../shared/themes'
 export type { ThemePref } from '../../shared/themes'
 export type ReadingFont = 'theme' | 'serif' | 'sans'
 /** 面板键：内置四面板 + 注册表面板（如 backlink）动态扩展 */
@@ -8,6 +8,11 @@ export type PaneLayout = Pick<UiState, 'collapsed' | 'widths' | 'focusMode' | 't
 
 export interface UiState {
   theme: ThemePref
+  dayTheme: ResolvedTheme
+  nightTheme: ResolvedTheme
+  readingStyle: ReadingStyle
+  paperTexture: boolean
+  accent: Accent
   readingWidth: number
   readingFit: boolean
   readingPadding: number
@@ -44,6 +49,11 @@ export const readingDefaults = {
 
 const DEFAULTS: UiState = {
   theme: 'auto',
+  dayTheme: 'light',
+  nightTheme: 'dark',
+  readingStyle: 'modern',
+  paperTexture: false,
+  accent: 'theme',
   ...readingDefaults,
   fontScale: 1,
   focusMode: false,
@@ -59,6 +69,10 @@ const DEFAULTS: UiState = {
   sidebarTab: 'files',
 }
 
+function storedPaper(value: unknown, fallback: ResolvedTheme): ResolvedTheme {
+  return isThemePreference(value) && value !== 'auto' && isDarkTheme(value) === isDarkTheme(fallback) ? value : fallback
+}
+
 function load(): UiState {
   try {
     const raw = localStorage.getItem(KEY)
@@ -68,6 +82,13 @@ function load(): UiState {
       ...DEFAULTS,
       ...p,
       theme: isThemePreference(p.theme) ? p.theme : DEFAULTS.theme,
+      dayTheme: storedPaper(p.dayTheme, DEFAULTS.dayTheme),
+      nightTheme: storedPaper(p.nightTheme, DEFAULTS.nightTheme),
+      // Only the pre-appearance Xuan preset used a serif body and double rules.
+      readingStyle: p.readingStyle === 'classic' || p.readingStyle === 'modern'
+        ? p.readingStyle : p.theme === 'xuan' ? 'classic' : DEFAULTS.readingStyle,
+      paperTexture: p.paperTexture === true,
+      accent: accents.find(item => item.id === p.accent)?.id ?? DEFAULTS.accent,
       collapsed: { ...DEFAULTS.collapsed, ...(p.collapsed ?? {}) },
       widths: { ...DEFAULTS.widths, ...(p.widths ?? {}) },
       layoutMode: p.layoutMode === 'reading' || p.layoutMode === 'writing' || p.layoutMode === 'immersive' ? p.layoutMode : 'custom',
@@ -99,8 +120,30 @@ export function getState(): UiState {
   return state
 }
 
+// All UI preferences share one record. A later successful write (including
+// a scroll or pane change) also persists any previously unsaved changes.
+const saveListeners = new Set<(saved: boolean) => void>()
+let lastSave: boolean | undefined
+
+export function onPreferenceSave(listener: (saved: boolean) => void) {
+  saveListeners.add(listener)
+  if (lastSave !== undefined) listener(lastSave)
+}
+
 export function saveState() {
-  localStorage.setItem(KEY, JSON.stringify(state))
+  const value = JSON.stringify(state)
+  let saved = true
+  try {
+    localStorage.setItem(KEY, value)
+  } catch {
+    // Storage may be blocked or full. Keep the running session usable.
+    saved = false
+  }
+  if (lastSave !== saved) {
+    lastSave = saved
+    for (const listener of saveListeners) listener(saved)
+  }
+  return saved
 }
 
 // runtime (non-persisted) context for the current session

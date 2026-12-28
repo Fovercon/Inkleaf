@@ -69,7 +69,7 @@
   <fieldset>
     <legend>正文字体</legend>
     <div class="reading-segments">
-      <label><input type="radio" name="reading-font" value="theme">跟随主题</label>
+      <label><input type="radio" name="reading-font" value="theme">跟随气韵</label>
       <label><input type="radio" name="reading-font" value="serif">衬线体</label>
       <label><input type="radio" name="reading-font" value="sans">无衬线体</label>
     </div>
@@ -99,17 +99,48 @@
     <output for="reading-padding"></output>
     <input id="reading-padding" type="range" min="12" max="64" step="2">
   </div>
-  <footer><button class="reading-reset">恢复默认</button><span>已自动保存</span></footer>
+  <footer>
+    <button class="reading-reset">恢复默认</button>
+    <div class="preference-save">
+      <span role="status">自动保存</span>
+      <button hidden type="button" aria-label="重试保存设置">重试</button>
+    </div>
+  </footer>
 </section>
 <section id="app-settings" class="settings-popover" popover aria-labelledby="settings-heading">
   <div class="settings-header">
     <h2 id="settings-heading">应用设置</h2>
+    <div class="preference-save">
+      <span role="status"></span>
+      <button hidden type="button" aria-label="重试保存设置">重试</button>
+    </div>
     <button class="settings-close" popovertarget="app-settings" popovertargetaction="hide" aria-label="关闭设置">×</button>
   </div>
-  <fieldset class="theme-picker">
-    <legend>界面主题</legend>
-    <div class="theme-options"></div>
-  </fieldset>
+  <section class="appearance-section" aria-labelledby="style-label">
+    <div class="appearance-heading">
+      <h3 id="style-label">界面气韵</h3>
+      <label class="appearance-switch" data-tooltip="古朴书卷可开启微纸纹，打印时自动隐藏">微纸纹<input type="checkbox" role="switch" id="paper-texture"></label>
+    </div>
+    <div class="style-options" role="group" aria-labelledby="style-label">
+      <label><input type="radio" name="reading-style" value="classic"><span aria-hidden="true">永</span>古朴书卷</label>
+      <label><input type="radio" name="reading-style" value="modern"><span aria-hidden="true">永</span>现代简雅</label>
+    </div>
+  </section>
+  <section class="appearance-section" aria-labelledby="paper-label">
+    <div class="appearance-heading">
+      <h3 id="paper-label">纸色主题</h3>
+      <span id="active-paper" role="status"></span>
+      <label class="appearance-switch">跟随系统<input type="checkbox" role="switch" id="follow-system"></label>
+    </div>
+    <div class="theme-options" role="group" aria-labelledby="paper-label">
+      <div id="day-papers"><span class="period">日间</span></div>
+      <div id="night-papers"><span class="period">夜间</span></div>
+    </div>
+  </section>
+  <section class="appearance-section" aria-labelledby="accent-label">
+    <h3 id="accent-label">落款点缀</h3>
+    <div class="accent-options" role="group" aria-labelledby="accent-label"></div>
+  </section>
   <button id="settings-reading" class="settings-link" aria-haspopup="dialog">
     <span>阅读排版</span><small>字体、行距与宽度</small><svg class="icon" aria-hidden="true"><use href="#i-chev"/></svg>
   </button>

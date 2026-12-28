@@ -1,5 +1,5 @@
 import { element, toolDialog } from './toolDialog'
-import { currentTheme, isDark } from './theme'
+import { currentAppearance, isDark } from './theme'
 import { clonePreviewForExport } from './codeBlockTools'
 
 const EXPORT_CSS_EXTRA = `
@@ -46,7 +46,7 @@ async function toDataUrl(url: string): Promise<string | null> {
 }
 
 export async function buildStandaloneHtml(previewEl: HTMLElement, title: string): Promise<string> {
-  const theme = currentTheme()
+  const { theme, style, texture, accent } = currentAppearance()
   const clone = clonePreviewForExport(previewEl)
   const scale = document.documentElement.style.getPropertyValue('--font-scale')
   if (scale) clone.style.setProperty('--font-scale', scale)
@@ -88,7 +88,7 @@ export async function buildStandaloneHtml(previewEl: HTMLElement, title: string)
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${escapeContent(title)}</title>
 </head>
-<body data-theme="${escapeContent(theme)}">
+<body data-theme="${escapeContent(theme)}" data-style="${escapeContent(style)}" data-accent="${escapeContent(accent)}" data-texture="${texture}">
 <style>${css}${EXPORT_CSS_EXTRA}</style>
 ${clone.outerHTML}
 </body>

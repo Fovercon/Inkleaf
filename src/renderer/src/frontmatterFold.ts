@@ -30,7 +30,8 @@ function checkHeader(doc: Text, end?: number): HeaderCheck | null {
   return { end: to, fold: null }
 }
 
-const headerLine = Decoration.set([Decoration.line({ class: 'cm-frontmatter' }).range(0)])
+const headerLine = Decoration.line({ class: 'cm-frontmatter' }).range(0)
+const metadata = Decoration.mark({ class: 'cm-md-properties' })
 const headerCheck = StateField.define<HeaderCheck | null>({
   create: state => checkHeader(state.doc),
   update(previous, tr) {
@@ -50,7 +51,11 @@ const headerCheck = StateField.define<HeaderCheck | null>({
   },
   provide: field => [
     foldService.of((state, from) => from === 0 ? frontmatterRange(state) : null),
-    EditorView.decorations.from(field, check => check?.fold ? headerLine : Decoration.none),
+    // Reuse the validated range, including both delimiters. Invalid YAML and
+    // ordinary Markdown between rules keep their usual highlighting.
+    EditorView.decorations.from(field, check => check?.fold
+      ? Decoration.set([headerLine, metadata.range(0, check.fold.to)])
+      : Decoration.none),
   ],
 })
 

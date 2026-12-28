@@ -19,7 +19,7 @@
   color: var(--text);
   background: var(--bg);
   border: 1px solid var(--border-strong);
-  border-radius: 16px;
+  border-radius: var(--surface-radius);
   box-shadow: var(--dialog-shadow);
   outline: none;
   animation: ink-update-in .16s ease;

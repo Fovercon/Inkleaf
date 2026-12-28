@@ -142,6 +142,7 @@ let mermaidReady: Promise<typeof import('mermaid')['default']> | null = null
 function mermaidInitOptions() {
   return {
     startOnLoad: false,
+    suppressErrorRendering: true, // The preview presents a local source fallback.
     securityLevel: 'strict' as const,
     theme: mermaidTheme(),
     // pure SVG <text> labels: foreignObject HTML gets stripped by DOMPurify's SVG profile
@@ -162,44 +163,65 @@ function getMermaid() {
   return mermaidReady
 }
 
-// rendered-diagram cache keyed by theme+source (cleared on theme change)
-const mermaidCache = new Map<string, string>()
+// Only remember holders created by this processor, never lookalikes in Markdown.
+interface MermaidBlock {
+  holder: HTMLElement
+  source: string
+  theme?: ReturnType<typeof mermaidTheme>
+}
 
+const mermaidCache = new Map<string, string>()
+let mermaidRevision = 0
 let mermaidSeq = 0
+
 registerCodeBlockProcessor('mermaid', async (pre, source) => {
+  const frame = last
+  if (!frame?.mermaids) return
   const holder = document.createElement('div')
   holder.className = 'mermaid-block'
   if (pre.dataset.sourceLine) holder.dataset.sourceLine = pre.dataset.sourceLine
-  // reuse previously rendered diagrams — typing re-renders skip unchanged sources
-  const key = `${mermaidTheme()}\u0000${source}`
-  const cached = mermaidCache.get(key)
-  if (cached !== undefined) {
-    holder.innerHTML = cached
-    pre.replaceWith(holder)
-    return
-  }
+  const block: MermaidBlock = { holder, source }
+  frame.mermaids.push(block)
+  // Keep the original source visible if a theme switch supersedes the first draw.
+  while (last === frame && !block.theme) await drawMermaid(frame, block)
+  if (last === frame) pre.replaceWith(holder)
+})
+
+async function drawMermaid(frame: LastRender, block: MermaidBlock) {
+  const { holder, source } = block
+  const theme = mermaidTheme()
+  // A source fallback follows CSS. Leave it alone until an edit or explicit retry.
+  if (block.theme === theme || holder.classList.contains('mermaid-error')) return
+  const revision = mermaidRevision
+  const stale = () => last !== frame || revision !== mermaidRevision
+  const key = `${theme}\u0000${source}`
   try {
-    const mermaid = await getMermaid()
-    const { svg } = await mermaid.render(`mmd-${Date.now().toString(36)}-${mermaidSeq++}`, source)
+    let svg = mermaidCache.get(key)
+    if (svg === undefined) {
+      const mermaid = await getMermaid()
+      if (stale()) return
+      svg = (await mermaid.render(`mmd-${Date.now().toString(36)}-${mermaidSeq++}`, source)).svg
+      if (stale()) return
+      if (mermaidCache.size >= 60) mermaidCache.clear()
+      mermaidCache.set(key, svg)
+    }
     // mermaid renders node labels as foreignObject HTML regardless of htmlLabels;
     // DOMPurify's SVG profile strips that HTML (labels vanish), so the raw output is
     // kept as-is — safety comes from securityLevel:'strict' (labels escaped by mermaid)
     // plus the page CSP which blocks any script execution.
-    if (mermaidCache.size > 60) mermaidCache.clear()
-    mermaidCache.set(key, svg)
     holder.innerHTML = svg
   } catch {
+    if (stale()) return
     holder.classList.add('mermaid-error')
     const msg = document.createElement('div')
     msg.className = 'mermaid-error-msg'
     msg.textContent = '⚠ Mermaid 渲染失败'
-    holder.appendChild(msg)
     const fallback = document.createElement('pre')
     fallback.textContent = source
-    holder.appendChild(fallback)
+    holder.replaceChildren(msg, fallback)
   }
-  pre.replaceWith(holder)
-})
+  block.theme = theme
+}
 
 // ---------------- 渲染主流程 ----------------
 
@@ -209,11 +231,18 @@ interface LastRender {
   text: string
   filePath: string | null
   ready: Promise<void>
+  mermaids?: MermaidBlock[]
   tasks: Promise<void>[]
   controller: AbortController
 }
 
 let last: LastRender | null = null
+
+/** Aborted when the preview is replaced or cleared. */
+export function currentPreviewSignal(): AbortSignal | undefined {
+  return last?.controller.signal
+}
+
 const renderedListeners = new Set<(container: HTMLElement, filePath: string | null) => void>()
 export function onPreviewRendered(listener: (container: HTMLElement, filePath: string | null) => void): () => void {
   renderedListeners.add(listener)
@@ -277,6 +306,7 @@ async function renderContent(frame: LastRender) {
   const tm0 = big ? performance.now() : 0
 
   // custom code-block processors (```lang with a registered handler)
+  frame.mermaids = []
   const blocks = Array.from(container.querySelectorAll<HTMLElement>('pre > code'))
   for (const code of blocks) {
     const lang = [...code.classList].find((c) => c.startsWith('language-'))?.slice('language-'.length) ?? ''
@@ -316,9 +346,9 @@ export async function snapshotForExport(scroller: HTMLElement, container: HTMLEl
     signal.addEventListener('abort', finishWait, { once: true })
     let timedOut = false
     timer = window.setTimeout(() => { timedOut = true; finishWait() }, Math.max(0, deadline - performance.now()))
-    const tasks = frame.tasks
+    const { tasks, ready } = frame
     try {
-      await Promise.race([frame.ready.then(() => Promise.all(tasks)), interrupted])
+      await Promise.race([ready.then(() => Promise.all(tasks)), interrupted])
     } finally {
       window.clearTimeout(timer)
       signal.removeEventListener('abort', finishWait)
@@ -328,6 +358,8 @@ export async function snapshotForExport(scroller: HTMLElement, container: HTMLEl
       frame = last
       continue
     }
+    // A system appearance change can queue new SVGs while other diagrams load.
+    if (!timedOut && frame.ready !== ready) continue
     const snapshot = clonePreviewForExport(container)
     const failed = snapshot.querySelectorAll('.diagram-status.error, .mermaid-error').length
     const problem = timedOut ? '预览仍有内容未完成渲染。' : failed ? `有 ${failed} 张图表渲染失败。` : ''
@@ -336,15 +368,33 @@ export async function snapshotForExport(scroller: HTMLElement, container: HTMLEl
   }
 }
 
-onThemeChange(async () => {
-  // Reinitialize on the next Mermaid block, including a switch from the home page.
-  // Plain Markdown pages should not need to import the diagram engine to change colors.
-  mermaidCache.clear()
-  mermaidReady = null
-  if (!last) return
-  // render into the content container (#preview) — rendering into the scroller would
-  // destroy the container element itself and detach it from the document
-  const { scroller, container, text, filePath } = last
+let paper = currentTheme()
+onThemeChange(async theme => {
+  if (paper === theme) return
+  const redrawDiagrams = isDarkTheme(paper) !== isDarkTheme(theme)
+  paper = theme
+  if (redrawDiagrams) {
+    mermaidRevision++
+    mermaidReady = null
+  }
+  const frame = last
+  if (!frame) return
+  const blocks = frame.mermaids
+  if (blocks) {
+    if (!redrawDiagrams || !blocks.length) return
+    // Keep the live document and its selection, folds, scroll positions and
+    // running diagram requests. Serialize changes with Mermaid's initial pass.
+    const revision = mermaidRevision
+    frame.ready = frame.ready.then(async () => {
+      for (const block of blocks) {
+        if (last !== frame || revision !== mermaidRevision) return
+        await drawMermaid(frame, block)
+      }
+    })
+    return frame.ready
+  }
+  // A DOM postprocessor is still pending. Restart it with a fresh context.
+  const { scroller, container, text, filePath } = frame
   const scroll = scroller.scrollTop
   const render = startRender(scroller, container, text, filePath)
   await render.ready
