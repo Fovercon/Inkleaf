@@ -5,7 +5,7 @@ import 'katex/dist/katex.min.css'
 
 import { getState, saveState, runtime, PaneKey, ThemePref } from './state'
 import { baseName, documentRoot } from './util'
-import { recentDocuments } from './recentDocuments'
+import { recentDocuments, recentGroups, recentHistory } from './recentDocuments'
 import { renderHomeActivity } from './home'
 import { applyTheme, setTheme, onThemeChange, isDark } from './theme'
 import { setupAppearancePicker } from './appearancePicker'
@@ -722,10 +722,7 @@ async function openFileNow(path: string, opts?: OpenDocumentOptions): Promise<bo
         await resolveDraft(existing, new SaveConflict(path, null))
         return false
       }
-      const s = getState()
-      s.recent = s.recent.filter(value => value !== path)
-      saveState()
-      if (s.sidebarTab === 'recent') renderRecent()
+      updateRecent(getState().recent.filter(value => value !== path))
       const next = existing ? tabs.removePath(path) : tabs.get()
       if (!editor.currentPath || editor.currentPath === path || tabs.indexOf(editor.currentPath) < 0) {
         // Session restore can fall back to another tab. A recent-file click
@@ -784,9 +781,8 @@ async function openFileNow(path: string, opts?: OpenDocumentOptions): Promise<bo
     outline.updateActiveHeading()
     tabs.capturePath(path, editor.exportState(), previewScroll.scrollTop, editor.isDirty())
     const s = getState()
-    s.recent = [path, ...s.recent.filter((x) => x !== path)].slice(0, 10)
-    saveState()
-    if (s.sidebarTab === 'recent') renderRecent()
+    s.recentOpenedAt[path] = Date.now()
+    updateRecent([path, ...s.recent])
     updateBreadcrumb()
     void refreshBacklinks(runtime.currentFile)
     return true
@@ -798,16 +794,19 @@ async function openFileNow(path: string, opts?: OpenDocumentOptions): Promise<bo
 
 /** 外部删除/关闭书库：从 tab 集中管理角度清理当前文档 */
 async function removeDeletedDocuments(path: string, directory = false, keepDirty = false): Promise<void> {
-  const folds = getState().foldedHeadingsByPath
-  const removed = Object.keys(folds).filter(p => p === path || directory && p.startsWith(path + '/'))
-  if (removed.length) {
-    for (const key of removed) delete folds[key]
-    saveState()
-  }
+  const matches = (p: string) => p === path || directory && p.startsWith(path + '/')
   const current = editor.currentPath
-  const removesCurrent = current === path || !!current && directory && current.startsWith(path + '/')
   const next = tabs.removePath(path, directory, keepDirty)
-  if (!removesCurrent || !current) return
+  // An external replacement can briefly unlink a file. Retain the history
+  // and folds of any draft that the tab manager kept through the unlink.
+  const removed = (p: string) => matches(p) && tabs.indexOf(p) < 0
+  const { recent, foldedHeadingsByPath: folds } = getState()
+  const kept = recent.filter(p => !removed(p))
+  const removedFolds = Object.keys(folds).filter(removed)
+  for (const key of removedFolds) delete folds[key]
+  if (kept.length !== recent.length) updateRecent(kept)
+  else if (removedFolds.length) saveState()
+  if (!current || !matches(current)) return renderHome()
   if (keepDirty && editor.isDirty()) {
     editor.observeDiskContent(current, null)
     return
@@ -887,29 +886,50 @@ function setSidebarTab(tab: 'files' | 'recent' | 'tags') {
   $('#recent-list').classList.toggle('visible', tab === 'recent')
   $('#tag-list').classList.toggle('visible', tab === 'tags')
   if (tab === 'recent') renderRecent()
+  else clearTimeout(recentDayTimer)
   if (tab === 'tags') void renderTags()
+}
+
+function updateRecent(paths: string[], rename?: (path: string) => string | null) {
+  const state = getState()
+  Object.assign(state, recentHistory(paths, state.recentOpenedAt, rename))
+  saveState()
+  if (state.sidebarTab === 'recent') renderRecent(rename)
 }
 
 // Keep keyboard focus on the same document when it moves to the top of the list.
 // Its absolute path must stay out of the DOM, including tooltips.
 const recentPaths = new WeakMap<Element, string>()
-function renderRecent() {
+let recentDayTimer: number | undefined
+function renderRecent(rename?: (path: string) => string | null) {
   const host = $('#recent-list')
-  const focused = document.activeElement && recentPaths.get(document.activeElement)
+  const prior = document.activeElement && recentPaths.get(document.activeElement)
+  const focused = prior && (rename?.(prior) ?? prior)
   let restore = $('#tab-recent')
-  const documents = recentDocuments(getState().recent, runtime.libraryRoot, recentLibraryRoots())
+  const { recent, recentOpenedAt } = getState()
+  const documents = recentDocuments(recent, runtime.libraryRoot, recentLibraryRoots())
+  const now = new Date()
+  const groups = recentGroups(documents, recentOpenedAt, now)
+  clearTimeout(recentDayTimer)
+  if (groups.size > 1) {
+    const midnight = new Date(now).setHours(24, 0, 0, 0)
+    recentDayTimer = window.setTimeout(renderRecent, midnight - now.getTime())
+  }
   host.replaceChildren()
   if (!documents.length) host.append(element('div', '暂无最近文件', 'recent-empty'))
-  for (const { path, name, directory, label } of documents) {
-    const item = element('button', '', 'recent-item')
-    item.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#i-file"/></svg>'
-    item.append(element('span', name, 'ri-name'), element('span', directory, 'ri-dir'))
-    item.setAttribute('aria-label', label)
-    if (path === runtime.currentFile) item.setAttribute('aria-current', 'page')
-    item.onclick = e => openRecentDocument(path, e.metaKey || e.ctrlKey)
-    recentPaths.set(item, path)
-    if (path === focused) restore = item
-    host.append(item)
+  for (const [day, entries] of groups) {
+    if (groups.size > 1) host.append(element('h3', day, 'recent-day'))
+    for (const { path, name, directory, label } of entries) {
+      const item = element('button', '', 'recent-item')
+      item.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#i-file"/></svg>'
+      item.append(element('span', name, 'ri-name'), element('span', directory, 'ri-dir'))
+      item.setAttribute('aria-label', label)
+      if (path === runtime.currentFile) item.setAttribute('aria-current', 'page')
+      item.onclick = e => openRecentDocument(path, e.metaKey || e.ctrlKey)
+      recentPaths.set(item, path)
+      if (path === focused) restore = item
+      host.append(item)
+    }
   }
   if (focused) restore.focus()
 }
@@ -1267,31 +1287,52 @@ function setupAppSettings() {
   const trigger = $('#btn-settings'), popover = $('#app-settings')
   setupAppearancePicker(popover, change => positionPanes(() => keepReadingPosition(change), true))
   for (const panel of document.querySelectorAll<HTMLElement>('.settings-popover')) {
+    const isReading = panel.id === 'reading-settings'
+    const reading = $('#btn-reading-settings')
     const align = () => {
-      const reading = $('#btn-reading-settings')
-      const atReading = panel.id === 'reading-settings' && !reading.hidden
-      const anchor = (atReading ? reading : trigger).getBoundingClientRect()
-      panel.style.setProperty('--settings-top', `${anchor.bottom + 6}px`)
-      // A narrow split would put almost the whole preview behind the panel.
-      // Use the editor side of the divider in that case.
-      const edge = previewScroll.getBoundingClientRect().left
-      const split = atReading && editorPane.clientWidth && previewScroll.clientWidth
-      let right = `${window.innerWidth - anchor.right}px`
-      if (split && window.innerWidth - edge < 600) {
-        right = `${window.innerWidth - edge + 8}px`
-      } else if (atReading) {
-        right = `calc(${window.innerWidth - anchor.left}px - var(--settings-width))`
+      const anchor = (isReading && !reading.hidden ? reading : trigger).getBoundingClientRect()
+      const top = anchor.bottom + 6
+      panel.style.setProperty('--settings-top', `${top}px`)
+      if (!isReading) {
+        panel.style.setProperty('--settings-right', `${innerWidth - anchor.right}px`)
+        return
       }
-      panel.style.setProperty('--settings-right', right)
+
+      // Measure both sides of the actual scrollport. A visible outline can
+      // leave much less room on the right than the window width suggests.
+      const page = previewScroll.getBoundingClientRect()
+      const gap = 8
+      const needed = parseFloat(getComputedStyle(panel).getPropertyValue('--reading-side-width')) + gap * 2
+      const showPage = !!runtime.currentFile && page.width > 0
+      const useRight = innerWidth - page.right >= needed
+      const above = showPage && !useRight && page.left < needed
+      panel.classList.toggle('above-preview', above)
+      const side = useRight ? gap : innerWidth - page.left + gap
+      panel.style.setProperty('--settings-right', showPage && !above
+        ? `${side}px`
+        : `calc(${innerWidth - anchor.left}px - var(--settings-width))`)
+
+      // Leave the line width intact while adjusting it. Reserve only the
+      // height below the tabs/heading, including in the immersive layout.
+      const originalTop = page.top - parseFloat(getComputedStyle(previewScroll).marginTop)
+      previewScroll.style.marginTop = above ? `${Math.max(0, top + panel.offsetHeight + gap - originalTop)}px` : ''
     }
     // Measure after responsive sidebars have settled, including when a panel
     // changes size without a window resize.
     const observer = new ResizeObserver(align)
     panel.addEventListener('beforetoggle', event => {
-      if (event.newState === 'closed') return observer.disconnect()
+      if (event.newState === 'closed') {
+        observer.disconnect()
+        if (isReading) previewScroll.style.marginTop = ''
+        return
+      }
       align()
       observer.observe($('#titlebar'))
-      if (panel.id === 'reading-settings') observer.observe(previewScroll)
+      if (isReading) {
+        observer.observe(panel)
+        observer.observe(previewPane)
+        observer.observe(sidebar)
+      }
     })
   }
   const open = (showDialog: () => void) => {
@@ -1710,28 +1751,15 @@ async function boot() {
     }
     // migrate recent list + remembered scroll positions
     const s = getState()
-    s.recent = s.recent.map((p) => {
-      const r = isDir ? (p.startsWith(oldPath + '/') ? newPath + p.slice(oldPath.length) : p) : p === oldPath ? newPath : p
-      return r
-    })
     const scroll: Record<string, number> = {}
     for (const [k, v] of Object.entries(s.scrollByPath)) {
-      const r = isDir ? (k.startsWith(oldPath + '/') ? newPath + k.slice(oldPath.length) : k) : k === oldPath ? newPath : k
-      scroll[r] = v
+      scroll[remap(k) ?? k] = v
     }
     s.scrollByPath = scroll
-    saveState()
-    if (s.sidebarTab === 'recent') renderRecent()
+    updateRecent(s.recent, remap)
     renderHome()
   }
-  tree.onDeleted = async (path) => {
-    await removeDeletedDocuments(path, true)
-    const s = getState()
-    s.recent = s.recent.filter((p) => p !== path && !p.startsWith(path + '/'))
-    saveState()
-    if (s.sidebarTab === 'recent') renderRecent()
-    renderHome()
-  }
+  tree.onDeleted = path => removeDeletedDocuments(path, true)
 
   const filterInput = $('#tree-filter-input') as HTMLInputElement
   filterInput.addEventListener('input', () => tree.setFilter(filterInput.value))

@@ -81,7 +81,20 @@ body[data-style='modern'] :is(#preview, .reading-sample) {
 
 .md-preview strong { font-weight: 700; }
 .md-preview del { color: var(--text-dim); }
-.md-preview mark { color: var(--text); background: var(--mark-bg); padding: 0 3px; border-radius: 3px; }
+.md-preview mark {
+  /* Highlighting changes the paper behind links, including missing wiki targets. */
+  --accent: var(--control-accent-ink);
+  --text-dim: var(--control-secondary-ink);
+  color: var(--text);
+  background: var(--mark-bg);
+  padding: 0 3px;
+  border-radius: 3px;
+}
+/* Keep ordinary links recognizable in either nesting order. Wiki links have their own rules. */
+.md-preview mark a:not(.internal-link), .md-preview a mark {
+  color: var(--accent);
+  text-decoration: underline;
+}
 
 /* ---------- lists ---------- */
 .md-preview ul, .md-preview ol { padding-left: 1.7em; margin: 0.7em 0; }
@@ -335,7 +348,7 @@ body[data-style='modern'] #preview th {
   max-width: 86vw;
   background: var(--bg);
   border: 1px solid var(--border-strong);
-  border-radius: 10px;
+  border-radius: var(--surface-radius);
   box-shadow: 0 10px 36px rgba(0, 0, 0, 0.16);
   padding: 12px 14px;
   pointer-events: none;
