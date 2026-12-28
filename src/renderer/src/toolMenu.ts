@@ -6,7 +6,18 @@ import { formatShortcut } from './platform'
 import { runtime } from './state'
 import { element, toolDialog } from './toolDialog'
 
-type Tool = string | [id: string, key: string, alias?: string]
+type Tool = [id: string, icon: string, key?: string, alias?: string]
+
+function icon(name: string) {
+  const ns = 'http://www.w3.org/2000/svg'
+  const svg = document.createElementNS(ns, 'svg')
+  const use = document.createElementNS(ns, 'use')
+  use.setAttribute('href', '#i-' + name)
+  svg.setAttribute('class', 'icon')
+  svg.setAttribute('aria-hidden', 'true')
+  svg.append(use)
+  return svg
+}
 
 export function openDocumentTools() {
   // The native menu can still dispatch its shortcut over another modal.
@@ -16,16 +27,17 @@ export function openDocumentTools() {
   const d = toolDialog('创作与知识工具')
   d.dialog.classList.add('tool-menu-dialog')
   d.body.classList.add('tool-menu')
+  d.body.id = 'tool-results'
 
   const field = element('label', '', 'tool-search')
-  field.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>'
   const search = element('input')
   search.type = 'search'
   search.autocomplete = 'off'
   search.spellcheck = false
-  search.placeholder = '搜索工具和操作，如打开文件、导出、切换主题'
+  search.placeholder = '按名称、类别或快捷键搜索，如导出、切换主题'
   search.setAttribute('aria-label', '搜索工具')
-  field.append(search)
+  search.setAttribute('aria-controls', d.body.id)
+  field.append(icon('search'), search)
   d.body.before(field)
   const keys = element('span', '', 'tool-hint')
   keys.innerHTML = '<kbd>↑</kbd> <kbd>↓</kbd> 选择　<kbd>Enter</kbd> 执行'
@@ -33,13 +45,13 @@ export function openDocumentTools() {
 
   function section(title: string) {
     const group = element('section')
+    group.setAttribute('aria-label', title)
     group.append(element('h3', title))
     return group
   }
   function commands(title: string, tools: Tool[], documentOnly = false) {
     const group = section(title)
-    for (const tool of tools) {
-      const [id, key, alias] = typeof tool === 'string' ? [tool] : tool
+    for (const [id, glyph, key, alias] of tools) {
       const command = getCommand(id)
       if (!command) continue
       const title = command.title.replace(/…$/, '')
@@ -49,12 +61,14 @@ export function openDocumentTools() {
         d.dialog.close()
         runCommand(id)
       }, group)
+      button.prepend(icon(glyph))
       button.dataset.command = id
       if (alias || title !== label) button.dataset.alias = alias ?? title
       if (key) {
         button.dataset.accelerator = formatShortcut('CmdOrCtrl+' + key)
         button.setAttribute('aria-label', label)
         button.setAttribute('aria-keyshortcuts', (window.mdr.platform === 'darwin' ? 'Meta+' : 'Control+') + key)
+        button.dataset.key = (window.mdr.platform === 'darwin' ? 'Cmd+' : 'Ctrl+') + key
       }
       button.disabled = (documentOnly && !runtime.currentFile) || command.when?.() === false
     }
@@ -62,16 +76,22 @@ export function openDocumentTools() {
   }
   const selections = section('选文工具')
   d.body.append(
-    commands('文档与写作', ['document-history', 'document-properties', 'templates', 'daily-note', 'insert-toc', 'edit-table', 'edit-image', 'edit-link']),
-    commands('书库与工作区', [['advanced-search', 'Shift+F', '全文搜索'], 'rename-tag', 'recent-libraries', 'workspace-layouts', 'daily-settings']),
+    commands('文档与写作', [
+      ['document-history', 'history'], ['document-properties', 'settings'], ['templates', 'file'], ['daily-note', 'calendar'],
+      ['insert-toc', 'outline'], ['edit-table', 'table'], ['edit-image', 'image'], ['edit-link', 'link'],
+    ]),
+    commands('书库与工作区', [
+      ['advanced-search', 'search', 'Shift+F', '全文搜索'], ['rename-tag', 'tag'], ['recent-libraries', 'folder-open'],
+      ['workspace-layouts', 'layout'], ['daily-settings', 'settings'],
+    ]),
     selections,
   )
   const selectionButtons = [
-    ['explain', '解释选中文字', '启用 AI 问询…'],
-    ['translate', '翻译选中文字', '启用划词翻译…'],
-    ['summarize', '总结选中文字', ''],
+    ['explain', 'chat', '解释选中文字', '启用 AI 问询…'],
+    ['translate', 'translate', '翻译选中文字', '启用划词翻译…'],
+    ['summarize', 'outline', '总结选中文字', ''],
   ] as const
-  for (const [action, activeLabel, inactiveLabel] of selectionButtons) {
+  for (const [action, glyph, activeLabel, inactiveLabel] of selectionButtons) {
     const enabled = selectionActionEnabled(action)
     const label = enabled ? activeLabel : inactiveLabel
     if (label) {
@@ -80,6 +100,7 @@ export function openDocumentTools() {
         d.dialog.close()
         openSelectionAction(action)
       }, selections)
+      button.prepend(icon(glyph))
       button.disabled = enabled && !runtime.currentFile
     }
   }
@@ -88,22 +109,23 @@ export function openDocumentTools() {
   // destructive commands must not become executable through free text.
   const extra = [
     commands('文件', [
-      ['open-file', 'O'], ['open-folder', 'Shift+O', '打开书库'], ['new-file', 'N'],
-      ['quick-switch', 'P'], ['new-tab', 'T'], ['go-home', 'Shift+H'],
-      ['export-pdf', 'Shift+P', '导出PDF'], ['export-html', 'Shift+E', '导出HTML'],
+      ['open-file', 'file', 'O'], ['open-folder', 'folder', 'Shift+O', '打开书库'], ['new-file', 'plus', 'N'],
+      ['quick-switch', 'switch', 'P'], ['new-tab', 'layout-write', 'T'], ['go-home', 'home', 'Shift+H'],
+      ['export-pdf', 'export', 'Shift+P', '导出PDF'], ['export-html', 'export', 'Shift+E', '导出HTML'],
     ]),
     commands('面板', [
-      ['toggle-sidebar', '\\'], ['toggle-editor', '1'], ['toggle-preview', '2', '切换阅读面板'],
-      ['toggle-outline', '3'], ['toggle-backlink', '4', '反链'],
+      ['toggle-sidebar', 'sidebar', '\\'], ['toggle-editor', 'edit', '1'], ['toggle-preview', 'book', '2', '切换阅读面板'],
+      ['toggle-outline', 'outline', '3'], ['toggle-backlink', 'link', '4', '反链'],
     ], true),
-    commands('阅读与写作模式', [['toggle-focus', 'Shift+D'], ['toggle-typewriter', 'Shift+T']], true),
-    commands('字号', [['zoom-in', '='], ['zoom-out', '-'], ['zoom-reset', '0']], true),
-    commands('应用设置', ['reading-settings', 'model-settings', 'diagram-settings', 'plugins']),
-    commands('切换主题', themes.map(({ id }) => 'theme-' + id)),
+    commands('阅读与写作模式', [['toggle-focus', 'focus', 'Shift+D'], ['toggle-typewriter', 'edit', 'Shift+T']], true),
+    commands('字号', [['zoom-in', 'typeset', '='], ['zoom-out', 'typeset', '-'], ['zoom-reset', 'typeset', '0']], true),
+    commands('应用设置', [['reading-settings', 'typeset'], ['model-settings', 'chat'], ['diagram-settings', 'image'], ['plugins', 'plugins']]),
+    commands('切换主题', themes.map(({ id }) => ['theme-' + id, 'theme'])),
   ]
   let available: HTMLButtonElement[] = []
   function filter() {
     const query = search.value.toLowerCase().trim()
+    d.body.classList.toggle('is-filtered', !!query)
     if (query && !extra[0].isConnected) d.body.prepend(...extra)
     if (!query) for (const group of extra) group.remove()
     const terms = query.split(/\s+/)
@@ -114,7 +136,9 @@ export function openDocumentTools() {
       let visible = false
       for (const button of group.querySelectorAll('button')) {
         const text = [category, button.textContent, button.dataset.alias].join(' ').toLowerCase()
-        button.hidden = !terms.every(term => text.includes(term))
+        // Match shortcuts as a whole. A search for ⌘O must not also offer ⇧⌘O.
+        const { accelerator, key } = button.dataset
+        button.hidden = !terms.every(term => text.includes(term) || term === accelerator?.toLowerCase() || term === key?.toLowerCase())
         button.classList.remove('tool-first')
         if (button.hidden) continue
         visible = true
@@ -131,6 +155,12 @@ export function openDocumentTools() {
   search.addEventListener('input', filter)
   d.dialog.addEventListener('keydown', event => {
     if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+    // The native search field otherwise consumes Escape to clear its value.
+    if (event.target === search && event.key === 'Escape') {
+      event.preventDefault()
+      d.dialog.close()
+      return
+    }
     if (event.target === search && event.key === 'Enter') {
       event.preventDefault()
       available[0]?.click()

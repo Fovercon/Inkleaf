@@ -78,6 +78,7 @@ export function openPalette(mode: PaletteMode, opts: PaletteOpts) {
       <div class="palette-heading">
         <label id="palette-title" for="palette-query">${filesMode ? '快速切换' : '搜索全文'}</label>
         <span class="palette-status" role="status"></span>
+        <button type="button" class="palette-close" aria-label="关闭${filesMode ? '快速切换' : '全文搜索'}">×</button>
       </div>
       <div class="palette-field">
         <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
@@ -87,7 +88,7 @@ export function openPalette(mode: PaletteMode, opts: PaletteOpts) {
       <div class="palette-list" id="palette-results" role="listbox" aria-label="搜索结果"></div>
       <div class="palette-keys">
         <span><kbd>↑</kbd><kbd>↓</kbd> 选择</span><span><kbd>Enter</kbd> 打开</span>
-        <button type="button"><kbd>Esc</kbd> 关闭</button>
+        <span><kbd>Esc</kbd> 关闭</span>
       </div>
     </div>`
   const input = overlay.querySelector('input')!
@@ -107,7 +108,7 @@ export function openPalette(mode: PaletteMode, opts: PaletteOpts) {
     overlay.remove()
   }
   overlay.addEventListener('cancel', close)
-  overlay.querySelector('button')!.addEventListener('click', close)
+  overlay.querySelector('.palette-close')!.addEventListener('click', close)
   overlay.addEventListener('mousedown', e => {
     if (e.target === overlay) close()
   })

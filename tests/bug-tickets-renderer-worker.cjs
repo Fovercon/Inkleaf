@@ -240,6 +240,37 @@ app.whenReady().then(async () => {
     assert.equal(await run(window, 'document.getElementById("library-new-file").disabled'), false)
     assert.equal(context.reads.length, 0); assert.equal(context.treeCalls, 0)
   })
+  await scenario('command search keeps icons, exact shortcuts and available actions usable in a narrow window', { libraryRoot: ROOT }, async window => {
+    await click(window, '#btn-tools')
+    await until(() => run(window, '!!document.querySelector(".tool-menu-dialog[open]")'), 'command dialog')
+    window.setSize(600, 540)
+    await until(() => run(window, 'innerWidth <= 650'), 'narrow command dialog')
+    const filter = query => run(window, `(() => {
+      const input = document.querySelector('.tool-search input')
+      input.value = ${JSON.stringify(query)}
+      input.dispatchEvent(new Event('input'))
+      return [...document.querySelectorAll('.tool-menu button:not([hidden])')].map(button => button.dataset.command)
+    })()`)
+    const mac = process.platform === 'darwin'
+    assert.deepEqual(await filter(mac ? '⌘O' : 'Ctrl+O'), ['open-file'])
+    assert.deepEqual(await filter(mac ? 'cmd+shift+o' : 'ctrl+shift+o'), ['open-folder'])
+    assert.ok(await run(window, `[...document.querySelectorAll('.tool-menu button')].every(button => {
+      const use = button.querySelector('svg.icon[aria-hidden="true"] use')
+      return use && document.querySelector(use.getAttribute('href')) instanceof SVGSymbolElement
+    })`))
+    assert.deepEqual(await filter('导出'), ['export-pdf', 'export-html'])
+    assert.ok(await run(window, `!document.querySelector('.tool-first') && document.querySelector('.tool-status').textContent.includes('打开文档')`))
+    await filter('')
+    assert.ok(await run(window, `(() => {
+      const list = document.querySelector('.tool-menu')
+      const [first, second] = list.querySelectorAll('button')
+      return second.offsetTop > first.offsetTop && list.scrollWidth <= list.clientWidth &&
+        [...list.querySelectorAll('button')].every(b => b.scrollWidth <= b.clientWidth && b.querySelector('.icon').getBBox().width > 0)
+    })()`))
+    assert.deepEqual(await filter('关闭书库'), [])
+    await run(window, 'document.querySelector(".tool-search input").dispatchEvent(new KeyboardEvent("keydown", {key:"Escape", bubbles:true, cancelable:true}))')
+    assert.ok(await run(window, '!document.querySelector(".tool-menu-dialog[open]")'))
+  })
   await scenario('restart without a last file switches to the parent of a user-selected external Markdown document', { libraryRoot: ROOT }, async (window, context) => {
     assert.equal((await snapshot(window)).currentFile, null)
     context.selectedFile = EXTERNAL
@@ -256,7 +287,7 @@ app.whenReady().then(async () => {
   await scenario('a failed save prevents library switching and preserves the dirty document', { libraryRoot: ROOT, lastFile: NOTE }, async (window, context) => {
     await run(window, 'window.__bugRegression.editor.typeText(" UNSAVED LIBRARY CHANGE")')
     context.failWrites = true; context.selectedFolder = NEXT
-    await click(window, '#btn-file-menu')
+    await click(window, '[popovertarget="file-menu"]:not([hidden])')
     await until(() => run(window, '!!document.querySelector("#file-menu:popover-open")'), 'file menu')
     await click(window, '#btn-open-folder')
     await until(() => run(window, '!document.querySelector("#file-menu:popover-open")'), 'file menu dismissed')

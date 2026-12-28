@@ -6,7 +6,7 @@
   max-height: var(--menu-height);
   margin-block: calc((100vh - var(--menu-height)) / 2) auto;
 }
-.tool-menu-dialog .tool-search { display: block; position: relative; margin-bottom: 16px; }
+.tool-menu-dialog .tool-search { display: block; position: relative; flex: none; margin-bottom: 16px; }
 .tool-menu-dialog .tool-search .icon {
   position: absolute;
   left: 12px;
@@ -19,25 +19,48 @@
 .tool-menu-dialog .tool-search input::placeholder { color: var(--text-dim); }
 .tool-menu-dialog .tool-menu { max-height: none; padding: 4px; margin-inline: -4px; }
 .tool-menu-dialog .tool-menu [hidden] { display: none; }
-.tool-menu-dialog button[data-accelerator]:not([hidden]) {
+.tool-menu-dialog .tool-menu.is-filtered section { grid-template-columns: minmax(0, 1fr); }
+.tool-menu-dialog .tool-menu button {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  gap: 10px;
+  min-height: 40px;
+  padding: 8px 10px;
+  overflow-wrap: anywhere;
+}
+.tool-menu-dialog .tool-menu button .icon {
+  width: 16px;
+  height: 16px;
+  color: var(--text-dim);
+}
+.tool-menu-dialog .tool-menu button:disabled:hover {
+  border-color: var(--border);
+  background: var(--bg);
 }
 .tool-menu-dialog button[data-accelerator]::after {
   content: attr(data-accelerator);
+  margin-left: auto;
+  flex: none;
   color: var(--text-dim);
   font: 12px/1.4 var(--font-ui);
   white-space: nowrap;
 }
-.tool-search:focus-within + .tool-menu .tool-first {
+.tool-search:focus-within + .tool-menu .tool-first,
+.tool-menu-dialog .tool-menu button:focus-visible {
   background: var(--accent-soft);
   color: var(--control-accent-ink);
   border-color: var(--accent);
 }
+.tool-search:focus-within + .tool-menu .tool-first .icon,
+.tool-menu-dialog .tool-menu button:enabled:is(:focus-visible, :hover) .icon { color: currentColor; }
 .tool-menu-dialog .tool-status { margin: 0; text-align: center; }
 .tool-menu-dialog .tool-status:not(:empty) { padding-block: 12px; }
 .tool-menu-dialog .tool-actions { align-items: center; }
 .tool-menu-dialog .tool-actions .tool-hint { margin-right: auto; }
 .tool-menu-dialog kbd { color: var(--text); }
+@media (max-height: 790px) {
+  .tool-menu-dialog .tool-menu button { min-height: 36px; padding-block: 6px; }
+}
+@media (max-width: 650px) {
+  .tool-menu-dialog .tool-menu section { grid-template-columns: minmax(0, 1fr); }
+}

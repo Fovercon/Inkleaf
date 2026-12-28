@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { EditorState } from '@codemirror/state'
+import { EditorState, Text } from '@codemirror/state'
 import { history, undoDepth } from '@codemirror/commands'
+import { foldable, foldedRanges, foldEffect } from '@codemirror/language'
 import type { EditorView } from '@codemirror/view'
 import { TabManager } from '../src/renderer/src/docSession'
 import { EditorPane } from '../src/renderer/src/editor'
+import { frontmatterFold, frontmatterRange } from '../src/renderer/src/frontmatterFold'
 
 const paths = Array.from({ length: 12 }, (_, index) => `/library/F${index}.md`)
 
@@ -118,6 +120,56 @@ test('a corrupt serialized state does not erase the existing document', () => {
   const { editor } = fakeEditor()
   assert.throws(() => editor.loadState({ doc: 'bad', selection: { ranges: [{ anchor: -1 }] } }))
   assert.equal(editor.getContent(), 'original')
+})
+
+test('only complete YAML property mappings at the start of a document get a metadata fold', () => {
+  const { editor, view } = fakeEditor()
+  const firstFold = () => foldable(view.state, 0, view.state.doc.line(1).to)
+  for (const source of [
+    '---\n正文\n---', '---\ntitle: incomplete\n', '---\ntitle: [bad\n---',
+    '---\n---', '正文\n---\ntitle: later\n---', '---js\nconsole.log(1)\n---',
+  ]) {
+    editor.openFile('/A.md', source)
+    assert.equal(frontmatterRange(view.state), null, source)
+  }
+  const source = '\uFEFF---yaml\ntitle: 纸上\n...\n正文'
+  editor.openFile('/A.md', source)
+  const range = firstFold()
+  assert.deepEqual(range, { from: source.indexOf('\n'), to: source.lastIndexOf('\n') })
+  view.state = view.state.update({ effects: foldEffect.of(range!) }).state
+  view.state = view.state.update({ changes: { from: source.length, insert: '。' } }).state
+  assert.equal(foldedRanges(view.state).size, 1)
+  const folded = view.state
+  view.state = folded.update({ selection: { anchor: source.indexOf('纸上') } }).state
+  assert.equal(foldedRanges(view.state).size, 0)
+  view.state = folded.update({ changes: { from: 0, insert: '前言\n' } }).state
+  assert.equal(frontmatterRange(view.state), null)
+  assert.equal(foldedRanges(view.state).size, 0)
+})
+
+test('body edits skip previously scanned lines while incomplete or invalid YAML can still be repaired', t => {
+  const source = '---\ntitle: 纸上\n--\n' + '正文\n'.repeat(4000)
+  let state = EditorState.create({ doc: source, extensions: frontmatterFold })
+  const scan = t.mock.method(Text.prototype, 'iterLines')
+  state = state.update({ changes: { from: state.doc.length, insert: '更多内容' } }).state
+  assert.deepEqual(scan.mock.calls.map(call => call.arguments), [[state.doc.lines, state.doc.lines + 1]])
+  assert.equal(frontmatterRange(state), null)
+  state = state.update({ changes: { from: state.doc.line(3).to, insert: '-' } }).state
+  assert.deepEqual(frontmatterRange(state), { from: 3, to: state.doc.line(3).to })
+
+  const title = source.indexOf('纸上')
+  state = state.update({ changes: { from: title, insert: '[' } }).state
+  assert.equal(frontmatterRange(state), null)
+  scan.mock.resetCalls()
+  state = state.update({ changes: { from: state.doc.length, insert: '。' } }).state
+  assert.equal(scan.mock.callCount(), 0)
+  state = state.update({ changes: { from: title, to: title + 1 } }).state
+  assert.deepEqual(frontmatterRange(state), { from: 3, to: state.doc.line(3).to })
+  const split = state.doc.line(3).from + 1
+  state = state.update({ changes: { from: split, insert: '\n' } }).state
+  assert.equal(frontmatterRange(state), null)
+  state = state.update({ changes: { from: split, to: split + 1 } }).state
+  assert.deepEqual(frontmatterRange(state), { from: 3, to: state.doc.line(3).to })
 })
 
 function installWindow(writeFile: (path: string, content: string) => Promise<void>) {
