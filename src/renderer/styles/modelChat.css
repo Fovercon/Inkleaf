@@ -13,4 +13,7 @@
 .model-chat-guide .icon { width: 32px; height: 32px; color: var(--control-accent-ink); }
 .model-chat-guide h2 { margin: 12px 0 8px; font: 600 19px/1.5 var(--font-serif); }
 .model-chat-guide p { margin: 0; color: var(--control-secondary-ink); }
+.model-chat-guide .model-surface-actions { justify-content: center; margin-top: 20px; }
+.model-chat-guide .model-primary { min-height: 34px; padding-inline: 16px; }
+.model-chat-guide .model-status:not(:empty) { margin-top: 12px; }
 .model-chat-guide + .model-disclosure { text-align: center; }

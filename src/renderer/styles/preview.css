@@ -1,7 +1,7 @@
 /* markdown preview typography — benchmarked against Typora / GitHub rendering */
 
 .md-preview {
-  max-width: var(--reading-max-width, 1000px);
+  max-width: var(--reading-max-width, 800px);
   margin: 0 auto;
   padding: 32px var(--reading-padding, 24px) 160px;
   font-size: calc(16px * var(--font-scale, 1));
@@ -94,15 +94,15 @@
 }
 .md-preview blockquote.md-callout > p:first-child:empty { display: none; }
 .md-preview blockquote.md-callout > *:last-child { margin-bottom: 0.3em; }
-.md-callout-note, .md-callout-abstract, .md-callout-summary, .md-callout-tldr, .md-callout-todo { --callout-accent: #3563e9; }
-.md-callout-info { --callout-accent: #0e7fd6; }
-.md-callout-tip, .md-callout-hint, .md-callout-important { --callout-accent: #0d9463; }
-.md-callout-success, .md-callout-check, .md-callout-done { --callout-accent: #2f9e44; }
-.md-callout-question, .md-callout-help, .md-callout-faq { --callout-accent: #9c6ade; }
-.md-callout-warning, .md-callout-caution, .md-callout-attention { --callout-accent: #e8a000; }
-.md-callout-danger, .md-callout-error, .md-callout-bug { --callout-accent: #d05050; }
-.md-callout-example { --callout-accent: #b0563c; }
-.md-callout-quote, .md-callout-cite { --callout-accent: #6b7280; }
+.md-callout-note, .md-callout-abstract, .md-callout-summary, .md-callout-tldr, .md-callout-todo { --callout-accent: var(--note-accent); }
+.md-callout-info { --callout-accent: var(--info-accent); }
+.md-callout-tip, .md-callout-hint, .md-callout-important { --callout-accent: var(--tip-accent); }
+.md-callout-success, .md-callout-check, .md-callout-done { --callout-accent: var(--success-text); }
+.md-callout-question, .md-callout-help, .md-callout-faq { --callout-accent: var(--question-accent); }
+.md-callout-warning, .md-callout-caution, .md-callout-attention { --callout-accent: var(--warning-accent); }
+.md-callout-danger, .md-callout-error, .md-callout-bug { --callout-accent: var(--error-text); }
+.md-callout-example { --callout-accent: var(--example-accent); }
+.md-callout-quote, .md-callout-cite { --callout-accent: var(--text-dim); }
 
 /* ---------- footnotes ---------- */
 .md-preview .footnotes {
@@ -317,7 +317,8 @@ body:is([data-theme='mist'], [data-theme='midnight']) #preview th {
 
 /* Diagram SVGs keep their own paper so labels stay legible in every theme. */
 .md-preview .code-diagram { margin: 1.5em 0; padding: 16px; border: 1px solid var(--border); border-radius: 10px; overflow: auto; background: var(--panel); color: var(--text); }
-.code-diagram > svg { display: block; max-width: 100%; height: auto; margin: auto; background: var(--diagram-surface, white); color: #222; border-radius: 4px; }
+/* Dim the whole drawing, including opaque paper painted inside the SVG. */
+.code-diagram > svg { display: block; max-width: 100%; height: auto; margin: auto; background: var(--diagram-surface); color: var(--diagram-ink); filter: var(--diagram-filter); border-radius: 4px; }
 .code-diagram details { margin-top: 12px; color: var(--control-secondary-ink); font-size: 12px; }
 .code-diagram summary { cursor: pointer; }
 .diagram-status { padding: 10px 14px; border-left: 3px solid var(--accent); font-size: 13px; color: var(--text-dim); overflow-wrap: anywhere; }
