@@ -209,6 +209,7 @@ interface LastRender {
   text: string
   filePath: string | null
   ready: Promise<void>
+  rendered: boolean
   tasks: Promise<void>[]
   controller: AbortController
 }
@@ -230,7 +231,7 @@ export function clearPreview(container: HTMLElement) {
 
 function startRender(scroller: HTMLElement, container: HTMLElement, text: string, filePath: string | null): LastRender {
   last?.controller.abort()
-  const frame: LastRender = { scroller, container, text, filePath, tasks: [], ready: Promise.resolve(), controller: new AbortController() }
+  const frame: LastRender = { scroller, container, text, filePath, tasks: [], ready: Promise.resolve(), rendered: false, controller: new AbortController() }
   last = frame
   frame.ready = renderContent(frame)
   return frame
@@ -293,6 +294,7 @@ async function renderContent(frame: LastRender) {
   }
 
   if (last !== frame) return
+  frame.rendered = true
   for (const listener of renderedListeners) { try { listener(container, filePath) } catch (error) { console.error(error) } }
   if (big) {
     const t4 = performance.now()
@@ -336,12 +338,18 @@ export async function snapshotForExport(scroller: HTMLElement, container: HTMLEl
   }
 }
 
-onThemeChange(async () => {
-  // Reinitialize on the next Mermaid block, including a switch from the home page.
-  // Plain Markdown pages should not need to import the diagram engine to change colors.
-  mermaidCache.clear()
-  mermaidReady = null
-  if (!last) return
+let paper = currentTheme()
+onThemeChange(async theme => {
+  if (paper === theme) return
+  const redrawDiagrams = isDarkTheme(paper) !== isDarkTheme(theme)
+  paper = theme
+  if (redrawDiagrams) {
+    mermaidCache.clear()
+    mermaidReady = null
+  }
+  // Restart any stale asynchronous renderer, but leave a finished document
+  // and its selection intact unless Mermaid needs a new label color.
+  if (!last || (last.rendered && !(redrawDiagrams && last.container.querySelector('.mermaid-block')))) return
   // render into the content container (#preview) — rendering into the scroller would
   // destroy the container element itself and detach it from the document
   const { scroller, container, text, filePath } = last

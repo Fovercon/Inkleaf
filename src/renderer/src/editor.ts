@@ -1,26 +1,80 @@
 import { basicSetup } from 'codemirror'
-import { EditorView, keymap } from '@codemirror/view'
-import { Compartment, EditorState } from '@codemirror/state'
+import { Decoration, EditorView, keymap } from '@codemirror/view'
+import { Compartment, EditorSelection, EditorState } from '@codemirror/state'
 import { historyField, indentMore, indentLess } from '@codemirror/commands'
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown'
-import { defaultHighlightStyle, foldState, HighlightStyle, syntaxHighlighting, unfoldEffect } from '@codemirror/language'
+import { foldState, HighlightStyle, syntaxHighlighting, unfoldEffect } from '@codemirror/language'
 import { languages } from '@codemirror/language-data'
 import { tags } from '@lezer/highlight'
-import { oneDark } from '@codemirror/theme-one-dark'
+import { oneDarkTheme } from '@codemirror/theme-one-dark'
 import { autocompletion, type CompletionContext, type CompletionResult } from '@codemirror/autocomplete'
 import { frontmatterFold, frontmatterRange } from './frontmatterFold'
 
 const AUTOSAVE_DELAY = 2000
 const sessionFields = { history: historyField, folds: foldState }
 
-// Limit Markdown styling to the outer language so fenced code keeps its own
-// syntax colors. Adding a highlighter replaces basicSetup's fallback.
+// Scope the Markdown classes so a fenced language can use the same tags.
 const markdownStyle = syntaxHighlighting(HighlightStyle.define([
   { tag: tags.heading, class: 'cm-md-heading' },
   { tag: tags.link, class: 'cm-md-link' },
-  { tag: tags.processingInstruction, class: 'cm-md-mark' },
+  { tag: [tags.processingInstruction, tags.contentSeparator, tags.labelName], class: 'cm-md-mark' },
 ], { scope: markdownLanguage }))
-const lightSyntax = syntaxHighlighting(defaultHighlightStyle)
+
+// Reuse the preview inks across paper changes without reconfiguring parsers.
+const tokenInk = (token: string) => `color-mix(in srgb, var(--hl-${token}), var(--text) var(--editor-ink-boost, 0%))`
+const codeStyle = syntaxHighlighting(HighlightStyle.define([
+  { tag: tags.emphasis, fontStyle: 'italic' },
+  { tag: tags.strong, fontWeight: 'bold' },
+  { tag: tags.strikethrough, textDecoration: 'line-through' },
+  { tag: [tags.keyword, tags.modifier, tags.tagName, tags.deleted], color: tokenInk('keyword') },
+  { tag: [tags.string, tags.character, tags.regexp, tags.inserted], color: tokenInk('string') },
+  { tag: [tags.comment, tags.meta], color: tokenInk('comment') },
+  { tag: [tags.number, tags.atom, tags.bool, tags.constant(tags.name)], color: tokenInk('number') },
+  { tag: [tags.typeName, tags.className, tags.function(tags.name), tags.definition(tags.name)], color: tokenInk('title') },
+  { tag: [tags.attributeName, tags.propertyName, tags.labelName, tags.escape], color: tokenInk('attr') },
+  { tag: tags.invalid, color: 'var(--error-text)' },
+]))
+
+// Increase contrast only under the selection, without recoloring the page
+// each time the user selects one word.
+const selectedInk = Decoration.mark({ class: 'cm-selected-ink' })
+const selectionInk = EditorView.outerDecorations.compute(['selection'], ({ selection }) =>
+  Decoration.set(selection.ranges.filter(range => range.from < range.to).map(range => selectedInk.range(range.from, range.to))),
+)
+
+// CommonMark would mark only the inner pair in [[name|alias]]. Parse a
+// complete wiki link inline, leaving escapes, code and unfinished input alone.
+const wikiLink = /\[\[([^\[\]\n]+)\]\]/y
+const editorMarkdown = markdown({
+  base: markdownLanguage, codeLanguages: languages, addKeymap: true,
+  extensions: {
+    parseInline: [{
+      name: 'WikiLink', before: 'Link',
+      parse(cx, next, pos) {
+        if (next !== 91 || cx.char(pos + 1) !== 91) return -1
+        wikiLink.lastIndex = pos - cx.offset
+        const match = wikiLink.exec(cx.text)
+        if (!match || !match[1].trim()) return -1
+        const end = pos + match[0].length
+        return cx.addElement(cx.elt('Link', pos, end, [
+          cx.elt('LinkMark', pos, pos + 2), cx.elt('LinkMark', end - 2, end),
+        ]))
+      },
+    }],
+  },
+})
+
+// Tools return a full document. Keep common text out of the edit so CodeMirror
+// can preserve its history, folds and selections. Offsets use LF and UTF-16.
+function toolEdit(before: string, after: string) {
+  let from = 0, to = before.length, end = after.length
+  while (from < to && before[from] === after[from]) from++
+  const insidePair = (text: string, pos: number) => (text.codePointAt(pos - 1) ?? 0) > 0xffff
+  if (insidePair(before, from) || insidePair(after, from)) from--
+  while (to > from && end > from && before[to - 1] === after[end - 1]) { to--; end-- }
+  if (insidePair(before, to) || insidePair(after, end)) { to++; end++ }
+  return { from, to, insert: after.slice(from, end) }
+}
 
 // ---------- markdown formatting commands (Typora-style shortcuts) ----------
 
@@ -195,11 +249,13 @@ export class EditorPane {
   private stateExtensions(dark = this.dark) {
     return [
       basicSetup,
-      markdown({ base: markdownLanguage, codeLanguages: languages, addKeymap: true }),
+      editorMarkdown,
       frontmatterFold,
       EditorView.lineWrapping,
       markdownStyle,
-      this.themeComp.of(dark ? oneDark : lightSyntax),
+      codeStyle,
+      selectionInk,
+      this.themeComp.of(dark ? oneDarkTheme : []),
       this.mutationComp.of(EditorState.readOnly.of(this.mutationLocked)),
       EditorState.transactionFilter.of(transaction => this.mutationLocked && transaction.docChanged ? [] : transaction),
       autocompletion({ override: [this.wikilinkCompletions] }),
@@ -238,8 +294,9 @@ export class EditorPane {
   }
 
   setDarkTheme(dark: boolean) {
+    if (dark === this.dark) return
     this.dark = dark
-    this.view?.dispatch({ effects: this.themeComp.reconfigure(dark ? oneDark : lightSyntax) })
+    this.view?.dispatch({ effects: this.themeComp.reconfigure(dark ? oneDarkTheme : []) })
   }
 
   /** Prevent edits while a file operation waits for the last write and changes its path. */
@@ -335,7 +392,20 @@ export class EditorPane {
   /** Tool edits are one ordinary transaction, preserving undo/redo. */
   replaceContent(content: string) {
     if (!this.view) return
-    this.view.dispatch({ changes: { from: 0, to: this.view.state.doc.length, insert: content.replace(/\r\n/g, '\n') }, userEvent: 'input' })
+    const state = this.view.state
+    const edit = toolEdit(state.doc.toString(), content.replace(/\r\n?/g, '\n'))
+    if (edit.from === edit.to && !edit.insert) return
+    const changes = state.changes(edit)
+    // Mapping a selection inside a replacement can invert its bounds. Collapse
+    // touched ranges instead of leaving the new text selected for another tool.
+    const ranges = state.selection.ranges.map(range => range.from < edit.to && range.to > edit.from
+      ? EditorSelection.cursor(edit.from + edit.insert.length)
+      : range.map(changes))
+    this.view.dispatch({
+      changes,
+      selection: EditorSelection.create(ranges, state.selection.mainIndex),
+      userEvent: 'input',
+    })
   }
   sourceSelection() {
     const state = this.view?.state

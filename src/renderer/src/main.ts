@@ -7,7 +7,8 @@ import { getState, saveState, runtime, PaneKey, ThemePref } from './state'
 import { baseName, documentRoot } from './util'
 import { recentDocuments } from './recentDocuments'
 import { renderHomeActivity } from './home'
-import { applyTheme, setTheme, onThemeChange, isDark, setupThemePicker } from './theme'
+import { applyTheme, setTheme, onThemeChange, isDark } from './theme'
+import { setupAppearancePicker } from './appearancePicker'
 import { themes } from '../../shared/themes'
 import { FileTree } from './fileTree'
 import { reviewSaveConflict, ConflictDeferred } from './saveConflictDialog'
@@ -1270,7 +1271,7 @@ function registerBuiltinCommands() {
 
 function setupAppSettings() {
   const trigger = $('#btn-settings'), popover = $('#app-settings')
-  const choices = setupThemePicker($('#app-settings .theme-options'))
+  setupAppearancePicker(popover, change => positionPanes(() => keepReadingPosition(change), true))
   for (const panel of document.querySelectorAll<HTMLElement>('.settings-popover')) {
     const align = () => {
       const reading = $('#btn-reading-settings')
@@ -1299,9 +1300,6 @@ function setupAppSettings() {
       if (panel.id === 'reading-settings') observer.observe(previewScroll)
     })
   }
-  popover.addEventListener('beforetoggle', () => {
-    for (const choice of choices) choice.autofocus = choice.checked
-  })
   const open = (showDialog: () => void) => {
     popover.hidePopover()
     trigger.focus()
