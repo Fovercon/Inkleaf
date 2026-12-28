@@ -83,6 +83,12 @@ let renderTimer: number | null = null
 let scrollSaveTimer: number | null = null
 let session: Record<string, unknown> = {}
 
+function cancelPendingPreview() {
+  if (renderTimer === null) return
+  clearTimeout(renderTimer)
+  renderTimer = null
+}
+
 // ---------------- layout ----------------
 
 /** 编辑区分隔条：编辑区宽度有 fill/缩放专用逻辑，不进面板注册表 */
@@ -645,7 +651,7 @@ async function goHomeUi(): Promise<void> {
 
 /** 清空文档区 UI（所有标签已关或书库关闭时） */
 function closeFileUi(keepTabs = false) {
-  if (renderTimer) { clearTimeout(renderTimer); renderTimer = null }
+  cancelPendingPreview()
   if (scrollSaveTimer) { clearTimeout(scrollSaveTimer); scrollSaveTimer = null }
   if (!keepTabs && tabs.count) {
     tabs.restorePaths([], -1)
@@ -732,7 +738,7 @@ async function openFileNow(path: string, opts?: OpenDocumentOptions): Promise<bo
     await captureCurrentDocument()
     const restored = !!existing?.editorJSON && (existing.dirty || !existing.stale && text === diskContent)
     const sess = tabs.activate(path, { newTab: opts?.newTab || session.showHome === true })
-    if (renderTimer) { clearTimeout(renderTimer); renderTimer = null }
+    cancelPendingPreview()
     if (scrollSaveTimer) { clearTimeout(scrollSaveTimer); scrollSaveTimer = null }
     runtime.currentFile = path
     session.showHome = false
@@ -1028,7 +1034,7 @@ async function openSearchResult(hit: SearchMatch, newTab = false) {
     if (editor.currentPath !== hit.path) return
     if (view.state.doc !== doc) throw new Error('文档自搜索后已有修改，请重新搜索。')
     if (!getState().collapsed.preview) {
-      if (renderTimer) { clearTimeout(renderTimer); renderTimer = null }
+      cancelPendingPreview()
       await ensurePreview(previewScroll, preview, editor.getContent(), hit.path)
     }
     if (editor.currentPath !== hit.path) return
@@ -1082,7 +1088,7 @@ async function exportTo(kind: 'pdf' | 'html', target: string, file = runtime.cur
   status.setAttribute('role', 'status')
   $('#statusbar').append(status)
   try {
-    if (renderTimer) { clearTimeout(renderTimer); renderTimer = null }
+    cancelPendingPreview()
     let frame = await snapshotForExport(previewScroll, preview, text, file, false)
     checkDocument()
     while (frame.problem) {
@@ -1170,7 +1176,10 @@ const documentTools: DocumentToolsContext = {
     if (editor.currentPath !== path || editor.getContent() !== expected) throw new Error('文档已变化，请重新打开工具')
     editor.replaceContent(next)
     await captureCurrentDocument()
-    await renderPreview(previewScroll, preview, editor.getContent(), path)
+    if (editor.currentPath !== path) return
+    // The editor may have rendered during the save. Replacing the same DOM drops native selections.
+    cancelPendingPreview()
+    await ensurePreview(previewScroll, preview, editor.getContent(), path)
   }),
   path: () => runtime.currentFile, root: () => runtime.libraryRoot, content: () => editor.getContent(),
   save: () => serializeNavigation(saveAllDocuments),
@@ -1389,11 +1398,12 @@ function setupEditorCallbacks() {
     $('#cursor-position').textContent = position ?? ''
   }
   editor.onDocChanged = () => {
-    if (renderTimer) clearTimeout(renderTimer)
+    cancelPendingPreview()
     // larger documents get a longer debounce so typing stays ahead of rendering
     const size = editor.getContent().length
     const delay = size > 100_000 ? 600 : size > 30_000 ? 400 : 250
     renderTimer = window.setTimeout(async () => {
+      renderTimer = null
       await renderPreview(previewScroll, preview, editor.getContent(), runtime.currentFile)
     }, delay)
   }

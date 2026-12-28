@@ -466,12 +466,41 @@ app.whenReady().then(async () => {
   await until(`!document.querySelector('${hint}')`)
   assert.equal(received.length, noSelectionCount)
   check('reader ignores a stale selection and clears on home while explicit selection commands retain local hints')
+
+  // Hold the save open until the editor's delayed preview is already selectable.
+  const duringSave = await run(`(async () => {
+    const { editor, documentTools } = __features
+    const save = editor.saveNow
+    const next = 'Selected while saving.'
+    try {
+      editor.saveNow = async function (...args) {
+        await save.apply(this, args)
+        if (this.getContent() !== next) return
+        await new Promise(resolve => setTimeout(resolve, 350))
+        const paragraph = document.querySelector('#preview p')
+        if (paragraph?.textContent !== next) throw Error('Missing preview during save')
+        getSelection().selectAllChildren(paragraph)
+      }
+      await documentTools.edit(editor.currentPath, editor.getContent(), next)
+      return getSelection().toString()
+    } finally {
+      editor.saveNow = save
+      getSelection().removeAllRanges()
+    }
+  })()`)
+  assert.equal(duringSave, 'Selected while saving.')
+  check('finishing a slow tool edit preserves the selection in the already rendered preview')
+
   await edit('# Reader\nA **bold idea** for selection.\n')
   await until(`document.querySelector('#preview p')?.textContent.includes('bold idea')`)
   await askWithoutSelection()
-  await run(`(() => {const node=document.querySelector('#preview p');const range=document.createRange();range.selectNodeContents(node);const s=getSelection();s.removeAllRanges();s.addRange(range);document.dispatchEvent(new Event('selectionchange'))})()`)
+  await run(`getSelection().selectAllChildren(document.querySelector('#preview p'))`)
+  // Keep the selection past the 250 ms editor debounce before using the toolbar.
+  await run(`new Promise(resolve => setTimeout(resolve, 350))`)
+  assert.equal(await run('getSelection().toString()'), 'A bold idea for selection.')
   await until(`!!document.querySelector('.selection-actions button') && document.querySelector('.selection-actions').textContent.includes('翻译')`)
   assert.equal(received.length, noSelectionCount)
+  check('a fresh preview selection and its toolbar survive the pending edit timer')
   await surfaceClick('.selection-actions','解释'); await finishChat()
   assert.equal(received.length, noSelectionCount + 1)
   assert.equal(await run(`!!document.querySelector('.model-chat-guide')`), false)
