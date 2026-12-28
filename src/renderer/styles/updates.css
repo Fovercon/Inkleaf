@@ -59,6 +59,7 @@
 .ink-update-link:hover:not(:disabled) { color: var(--accent); }
 .ink-update-manual { order: 1; }
 .ink-update-footer p { margin: 12px 0 0; color: var(--text-dim); font-size: 10px; line-height: 1.6; text-align: right; }
+.ink-update-actions[hidden] + p { margin-top: 0; }
 .ink-update-panel button:disabled { cursor: default; opacity: .55; }
 .ink-update-panel summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 2px; }
 .ink-update-notice {

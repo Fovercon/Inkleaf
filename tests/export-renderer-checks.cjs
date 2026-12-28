@@ -4,7 +4,7 @@ const http = require('node:http')
 const path = require('node:path')
 const { app, BrowserWindow, ipcMain } = require('electron')
 
-module.exports = async function checkExports({ run, until, click, close, edit, save, cfg, file, temporary, svg, check }) {
+module.exports = async function checkExports({ run, until, click, edit, save, cfg, file, temporary, svg, check }) {
   let mode = 'success', acknowledge
   const service = http.createServer((_request, response) => {
     if (mode === 'failure') { response.writeHead(503).end(); return }
@@ -106,7 +106,7 @@ module.exports = async function checkExports({ run, until, click, close, edit, s
     await edit('```dot\nthis is invalid\n```')
     const cancelPath = target('cancelled.html')
     const cancel = exportFile('html', cancelPath)
-    await until(hasErrorDialog); await close(); await cancel
+    await until(hasErrorDialog); await click('取消导出'); await cancel
     await assert.rejects(fs.access(cancelPath), { code: 'ENOENT' })
     const fallbackPath = target('fallback.html')
     const fallback = exportFile('html', fallbackPath)
