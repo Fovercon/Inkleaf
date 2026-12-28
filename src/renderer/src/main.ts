@@ -13,7 +13,7 @@ import { themes } from '../../shared/themes'
 import { FileTree } from './fileTree'
 import { reviewSaveConflict, ConflictDeferred } from './saveConflictDialog'
 import { EditorPane, SaveConflict, writeDraft } from './editor'
-import { clearPreview, renderPreview, ensurePreview, snapshotForExport, handleLinkClick, setTaskToggleHandler, onPreviewRendered } from './preview'
+import { clearPreview, currentPreviewSignal, renderPreview, ensurePreview, snapshotForExport, handleLinkClick, setTaskToggleHandler, onPreviewRendered } from './preview'
 import { DocumentOutline } from './outline'
 import { setupSync } from './syncScroll'
 import { preserveReadingPosition } from './readingPosition'
@@ -1566,8 +1566,11 @@ async function boot() {
     clearTimeout(pluginRenderTimer)
     // Wait for activation to settle before rendering newly registered hooks.
     if (pluginSnapshot().some(plugin => plugin.state === 'activating')) return
+    // A newer preview already uses these hooks. Replacing it would drop the user's selection.
+    const signal = currentPreviewSignal()
+    if (!signal) return
     pluginRenderTimer = setTimeout(() => {
-      if (runtime.currentFile) void renderPreview(previewScroll, preview, editor.getContent(), runtime.currentFile)
+      if (!signal.aborted && runtime.currentFile) void renderPreview(previewScroll, preview, editor.getContent(), runtime.currentFile)
     }, 50)
   })
   applyTheme()
