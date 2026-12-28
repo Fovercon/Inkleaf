@@ -19,4 +19,3 @@
 .knowledge-dialog :is(.tool-body, .tool-search) :is(input, select, textarea) {
   background: var(--panel);
 }
-.knowledge-dialog .reading-paper { border-color: var(--border-strong); }

@@ -10,6 +10,13 @@ export function input(label: string, value = '', type = 'text') {
   return { wrap, field }
 }
 export function toolDialog(title: string, wide = false, stacked = false) {
+  return createDialog(title, { wide, stacked })
+}
+/** Pickers have no pending edits to cancel. Their header is the only dismiss button. */
+export function toolPicker(title: string) {
+  return createDialog(title, { picker: true })
+}
+function createDialog(title: string, { wide, stacked, picker }: { wide?: boolean; stacked?: boolean; picker?: boolean }) {
   const previous = document.querySelector<HTMLDialogElement>('dialog.knowledge-dialog')
   if (previous && !stacked) { previous.close(); previous.remove() }
   const prior = document.activeElement as HTMLElement | null
@@ -22,10 +29,15 @@ export function toolDialog(title: string, wide = false, stacked = false) {
   dismiss.setAttribute('aria-label', stacked ? '稍后处理保存冲突' : '关闭' + title)
   header.append(heading, dismiss)
   const status = element('p', '', 'tool-status'); status.setAttribute('role', 'status')
-  const footer = element('div', '', 'tool-actions'), close = element('button', '关闭')
-  close.autofocus = true
+  const footer = element('div', '', 'tool-actions')
   let busy = false
-  dismiss.onclick = close.onclick = () => { if (!busy) dialog.close() }
+  dismiss.onclick = () => { if (!busy) dialog.close() }
+  const close = picker ? dismiss : element('button', '关闭')
+  if (!picker) {
+    close.onclick = dismiss.onclick
+    footer.append(close)
+  }
+  close.autofocus = true
   dialog.addEventListener('cancel', e => { if (busy) e.preventDefault() })
   dialog.addEventListener('close', () => {
     dialog.remove()
@@ -35,7 +47,7 @@ export function toolDialog(title: string, wide = false, stacked = false) {
     if (prior?.isConnected && prior !== document.body) prior.focus()
     else document.getElementById('btn-tools')?.focus()
   }, { once: true })
-  footer.append(close); dialog.append(header, body, status, footer); document.body.append(dialog); dialog.showModal()
+  dialog.append(header, body, status, footer); document.body.append(dialog); dialog.showModal()
 
   // Callers populate the form after showModal(), sometimes in an initial run().
   // Respect explicit focus (e.g. the tool search) and never refocus on later runs.

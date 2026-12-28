@@ -241,10 +241,27 @@ app.whenReady().then(async () => {
     assert.equal(context.reads.length, 0); assert.equal(context.treeCalls, 0)
   })
   await scenario('command search keeps icons, exact shortcuts and available actions usable in a narrow window', { libraryRoot: ROOT }, async window => {
-    await click(window, '#btn-tools')
-    await until(() => run(window, '!!document.querySelector(".tool-menu-dialog[open]")'), 'command dialog')
+    const openTools = async () => {
+      await click(window, '#btn-tools')
+      await until(() => run(window, 'document.activeElement.matches(".tool-search input")'), 'focus command search')
+    }
+    const press = key => run(window, `document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {
+      key: ${JSON.stringify(key)}, bubbles: true, cancelable: true
+    }))`)
+    await openTools()
     window.setSize(600, 540)
     await until(() => run(window, 'innerWidth <= 650'), 'narrow command dialog')
+    const shortcuts = () => run(window, `[...document.querySelectorAll('.tool-menu-dialog .tool-actions kbd')]
+      .filter(key => key.getClientRects().length).map(key => key.textContent)`)
+    assert.deepEqual(await shortcuts(), ['↑', '↓', 'Enter', 'Esc'])
+    assert.ok(await run(window, `(() => {
+      const dialog = document.querySelector('.tool-menu-dialog')
+      const footer = dialog.querySelector('.tool-actions')
+      return document.activeElement.getAttribute('aria-describedby') === footer.id &&
+        dialog.querySelector('.tool-close').getAttribute('aria-label') === '关闭创作与知识工具' &&
+        !footer.querySelector('button') && footer.scrollWidth <= footer.clientWidth &&
+        footer.getBoundingClientRect().bottom <= dialog.getBoundingClientRect().bottom
+    })()`))
     const filter = query => run(window, `(() => {
       const input = document.querySelector('.tool-search input')
       input.value = ${JSON.stringify(query)}
@@ -260,7 +277,9 @@ app.whenReady().then(async () => {
     })`))
     assert.deepEqual(await filter('导出'), ['export-pdf', 'export-html'])
     assert.ok(await run(window, `!document.querySelector('.tool-first') && document.querySelector('.tool-status').textContent.includes('打开文档')`))
+    assert.deepEqual(await shortcuts(), ['Esc'])
     await filter('')
+    assert.deepEqual(await shortcuts(), ['↑', '↓', 'Enter', 'Esc'])
     assert.ok(await run(window, `(() => {
       const list = document.querySelector('.tool-menu')
       const [first, second] = list.querySelectorAll('button')
@@ -268,8 +287,20 @@ app.whenReady().then(async () => {
         [...list.querySelectorAll('button')].every(b => b.scrollWidth <= b.clientWidth && b.querySelector('.icon').getBBox().width > 0)
     })()`))
     assert.deepEqual(await filter('关闭书库'), [])
-    await run(window, 'document.querySelector(".tool-search input").dispatchEvent(new KeyboardEvent("keydown", {key:"Escape", bubbles:true, cancelable:true}))')
+    assert.deepEqual(await shortcuts(), ['Esc'])
+    await press('Escape')
     assert.ok(await run(window, '!document.querySelector(".tool-menu-dialog[open]")'))
+    await until(() => run(window, 'document.activeElement.id === "btn-tools"'), 'restore command trigger focus')
+    await openTools()
+    await click(window, '.tool-menu-dialog .tool-close')
+    await until(() => run(window, 'document.activeElement.id === "btn-tools"'), 'restore focus after closing by pointer')
+    await openTools()
+    assert.deepEqual(await filter('最近书库'), ['recent-libraries'])
+    await press('Enter')
+    await until(() => run(window, 'document.activeElement.matches(".recent-libraries .tool-close")'), 'focus recent library picker')
+    assert.deepEqual(await run(window, `[...document.querySelectorAll('.recent-libraries .tool-actions button')].map(b => b.textContent)`), ['打开其他书库…'])
+    await click(window, '.recent-libraries .tool-close')
+    await until(() => run(window, 'document.activeElement.id === "btn-tools"'), 'restore focus after switching dialogs')
   })
   await scenario('restart without a last file switches to the parent of a user-selected external Markdown document', { libraryRoot: ROOT }, async (window, context) => {
     assert.equal((await snapshot(window)).currentFile, null)

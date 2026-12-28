@@ -4,7 +4,7 @@ import '../styles/immersive.css'
 export function setupImmersiveReading(preview: HTMLElement, exit: () => void) {
   const controls = [...document.querySelectorAll<HTMLElement>('#titlebar, #document-bar, #preview-pane > .pane-heading')]
   const layout = document.getElementById('btn-layout-menu')!
-  const menus = '#layout-menu:popover-open, #file-menu:popover-open, #app-settings:popover-open'
+  const menus = ':is(#layout-menu, #file-menu, .settings-popover):popover-open'
   const overlays = 'dialog[open], #pc-overlay.visible, .ink-update-overlay:not([hidden])'
   let active = false
   let keyboard = false
@@ -42,7 +42,9 @@ export function setupImmersiveReading(preview: HTMLElement, exit: () => void) {
   document.addEventListener('pointerdown', () => { keyboard = false; schedule() }, true)
   document.addEventListener('focusin', schedule)
   document.addEventListener('toggle', event => {
-    if (event.target instanceof Element && event.target.matches('#layout-menu, #file-menu, #app-settings, dialog')) schedule()
+    if (!(event.target instanceof Element && event.target.matches('#layout-menu, #file-menu, .settings-popover, dialog'))) return
+    if (active && event.target.matches(menus)) reveal(true)
+    schedule()
   }, true)
 
   document.addEventListener('keydown', event => {

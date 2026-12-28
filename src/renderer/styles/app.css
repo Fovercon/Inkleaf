@@ -203,7 +203,7 @@ body {
   -webkit-font-smoothing: antialiased;
   --shadow: 0 12px 40px rgba(30, 43, 28, 0.09);
 }
-#titlebar, #editor-pane, #preview-pane > .pane-heading, #app-settings, #pc-overlay, #sidebar, #document-bar, #right-panes,
+#titlebar, #editor-pane, #preview-pane > .pane-heading, .settings-popover, #pc-overlay, #sidebar, #document-bar, #right-panes,
 #statusbar, .knowledge-dialog, .ai-chat-panel, .translation-popover, .selection-actions {
   --text-dim: var(--control-secondary-ink);
 }
@@ -255,7 +255,7 @@ body:not([data-platform='darwin']) #titlebar {
   gap: 7px;
   -webkit-app-region: no-drag;
 }
-#toolbar [hidden], #app-settings [hidden] { display: none; }
+#toolbar [hidden], .settings-popover [hidden] { display: none; }
 .tb {
   width: 32px;
   height: 32px;
@@ -286,6 +286,7 @@ body:not([data-platform='darwin']) #titlebar {
 #toolbar .tb:hover { background: var(--hover); color: var(--text); }
 #toolbar .tb:active { background: var(--accent-soft); }
 #toolbar .tb:focus-visible { outline-offset: -2px; }
+#titlebar:has(~ #reading-settings:popover-open) #btn-reading-settings,
 #titlebar:has(~ #app-settings:popover-open) #btn-settings { background: var(--accent-soft); color: var(--text); }
 .tb-sep {
   width: 1px;
@@ -360,7 +361,7 @@ body:has(#editor-pane.pane-collapsed) #cursor-position, #save-state.failed ~ #ed
   min-height: 0;
   overflow: hidden;
 }
-#sidebar { border-right: 1px solid var(--border); container: library / inline-size; }
+#sidebar { --sidebar-inset: 16px; border-right: 1px solid var(--border); container: library / inline-size; }
 #right-panes { border-left: 1px solid var(--border); }
 
 /* Only animate the paint. Reflow the document once so its scroll anchor and
@@ -402,7 +403,7 @@ body:has(#editor-pane.pane-collapsed) #cursor-position, #save-state.failed ~ #ed
   display: flex;
   align-items: center;
   gap: 5px;
-  padding: 14px 8px 12px 14px;
+  padding: 14px 8px 12px var(--sidebar-inset);
   font-size: 13.5px;
   font-weight: 600;
   color: var(--text);
@@ -424,24 +425,18 @@ body:has(#editor-pane.pane-collapsed) #cursor-position, #save-state.failed ~ #ed
 }
 #library-file-menu:hover, #file-menu:popover-open ~ #workspace #library-file-menu { background: var(--hover); }
 #library-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#library-switch { flex: none; width: 28px; height: 28px; padding: 0; }
-#library-switch .icon { width: 16px; height: 16px; }
 #library-count {
   flex: none;
-  padding: 2px 7px;
-  border-radius: 99px;
-  border: 1px solid var(--border);
   font-size: 12px;
-  font-weight: 500;
+  font-weight: 400;
   font-variant-numeric: tabular-nums;
   color: var(--text-dim);
 }
 #tree-filter.hidden { display: none; }
 
-@container library (max-width: 250px) {
-  #library-title { padding-inline: 10px 5px; gap: 2px; }
+@container library (max-width: 208px) {
+  #library-title { padding-inline-end: 5px; gap: 2px; }
   #library-title .lib-icon { display: none; }
-  #library-count { padding-inline: 4px; }
 }
 
 /* Keep the controls outside both the scrolling tabs and the document. */
@@ -466,7 +461,7 @@ body:has(#editor-pane.pane-collapsed) #cursor-position, #save-state.failed ~ #ed
   display: flex;
   gap: 3px;
   padding: 4px;
-  margin: 0 16px 14px;
+  margin: 0 var(--sidebar-inset) 14px;
   border: 1px solid var(--border);
   border-radius: 9px;
   background: color-mix(in srgb, var(--bg) 45%, transparent);
@@ -484,14 +479,26 @@ body:has(#editor-pane.pane-collapsed) #cursor-position, #save-state.failed ~ #ed
   background: var(--bg);
   color: var(--control-accent-ink);
   font-weight: 600;
-  box-shadow: 0 1px 4px rgba(30, 43, 28, 0.06);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 22%, transparent), 0 1px 4px rgba(30, 43, 28, .06);
 }
-#recent-list { display: none; flex: 1; overflow: auto; padding: 2px 8px 20px; min-height: 0; }
-#recent-list.visible { display: block; }
+#recent-list {
+  display: none;
+  flex: 1;
+  flex-direction: column;
+  gap: 3px;
+  min-height: 0;
+  overflow: auto;
+  padding: 0 var(--sidebar-inset) 20px;
+}
+#recent-list.visible { display: flex; }
+@media (prefers-reduced-motion: no-preference) {
+  #recent-list.visible { animation: surface-in .14s ease-out; }
+  .stab, .recent-item { transition: background-color .12s, box-shadow .12s; }
+}
 
 /* tree filter box */
 #tree-filter {
-  flex: none; margin: 0 16px 15px; position: relative;
+  flex: none; margin: 0 var(--sidebar-inset) 15px; position: relative;
 }
 #tree-filter input {
   width: 100%;
@@ -526,11 +533,27 @@ body:has(#editor-pane.pane-collapsed) #cursor-position, #save-state.failed ~ #ed
 .ctx-item.danger { color: var(--error-text); }
 .ctx-item.danger:hover { background: color-mix(in srgb, var(--error-text) 10%, transparent); color: var(--error-text); }
 .recent-item {
-  padding: 7px 10px;
+  display: grid;
+  flex: none;
+  grid-template-columns: 14px minmax(0, 1fr);
+  gap: 2px 7px;
+  text-align: start;
+  padding: 8px 10px;
   border-radius: 7px;
-  cursor: pointer;
 }
+.recent-item .icon { width: 14px; height: 14px; margin-top: 2px; color: var(--text-dim); }
+.recent-item .ri-name { line-height: 18px; }
+.recent-item .ri-dir { grid-column: 2; margin-top: 0; line-height: 15px; }
 .recent-item:hover { background: var(--hover); }
+.recent-item:hover .icon { color: var(--text); }
+.recent-item:focus-visible { outline-offset: -2px; }
+.recent-item[aria-current='page'] {
+  background: var(--accent-soft);
+  color: var(--control-accent-ink);
+  box-shadow: inset 2px 0 var(--accent);
+}
+.recent-item[aria-current='page'] .ri-name { font-weight: 600; }
+.recent-item[aria-current='page'] .icon { color: inherit; }
 .ri-name {
   font-size: 13px;
   white-space: nowrap;
@@ -1142,7 +1165,7 @@ button.is-loading .icon { display: none; }
 .brand-mark { width: 31px; height: 36px; color: var(--accent); }
 .app-brand > span { font-family: var(--font-serif); font-size: 18px; letter-spacing: .12em; }
 .app-brand small { display: block; font-family: var(--font-ui); font-size: 10px; font-weight: 600; letter-spacing: .14em; color: var(--text-dim); margin-top: 2px; }
-#app-settings {
+.settings-popover {
   --settings-width: min(360px, calc(100vw - 16px));
   position: fixed; inset: auto; top: var(--settings-top);
   right: clamp(8px, var(--settings-right), calc(100vw - var(--settings-width) - 8px));
@@ -1242,15 +1265,20 @@ body:has(#empty-state.visible) #titlebar { border-color: transparent; background
 body:has(#empty-state.visible) .app-brand { border-right: none; }
 body:has(#empty-state.visible) #statusbar { display: none; }
 @media (max-width: 1040px) {
-  .sidebar-tabs { margin-inline: 10px; }
+  #sidebar { --sidebar-inset: 10px; }
   .app-brand { padding-right: 14px; }
   #toolbar { gap: 5px; }
   #toolbar .tb-labeled { padding-inline: 6px; }
   .status-shortcut { display: none; }
   .pane-heading { padding: 0 16px; }
 }
+@container library (max-width: 215px) {
+  #library-title, .sidebar-tabs, #recent-list, #tree-filter { --sidebar-inset: 10px; }
+  .stab { flex-basis: auto; }
+}
 @container library (max-width: 185px) {
-  .sidebar-tabs { margin-inline: 6px; padding: 3px; gap: 2px; }
+  #library-title, .sidebar-tabs, #recent-list, #tree-filter { --sidebar-inset: 6px; }
+  .sidebar-tabs { padding: 3px; gap: 2px; }
 }
 @keyframes surface-in {
   from { opacity: 0; translate: 0 -4px; }
@@ -1259,7 +1287,7 @@ body:has(#empty-state.visible) #statusbar { display: none; }
   from { opacity: 0; translate: 16px 0; }
 }
 @media (prefers-reduced-motion: no-preference) {
-  :is(#layout-menu, #file-menu, #app-settings):popover-open, .knowledge-dialog[open], .palette,
+  :is(#layout-menu, #file-menu, .settings-popover):popover-open, .knowledge-dialog[open], .palette,
   .pc-dialog, .selection-actions, .translation-popover { animation: surface-in .16s ease-out; }
   .ai-chat-panel { animation: drawer-in .16s ease-out; }
 }
@@ -1780,32 +1808,6 @@ body.ai-chat-open #workspace { margin-right: min(420px, 42vw); }
   #toolbar { min-width: 0; flex-shrink: 1; overflow-x: auto; scrollbar-width: none; }
   #toolbar > * { flex-shrink: 0; }
 }
-
-/* Reading layout controls share one height and a separate surface. */
-.knowledge-dialog.reading-settings { width: min(480px, calc(100vw - 32px)); }
-.reading-settings .tool-actions { align-items: center; }
-.reading-settings .tool-body { max-height: calc(100vh - 226px); }
-.reading-paper {
-  display: grid; place-items: center; padding-inline: 18px;
-  height: calc(16px * var(--font-scale, 1) * 4.8 + 16px);
-  border: 1px solid var(--border); border-radius: 8px; background: var(--bg);
-}
-.reading-sample.md-preview {
-  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
-  overflow: hidden; white-space: pre-line; padding: 0; max-width: 100%;
-}
-.reading-settings .tool-field, .reading-caption { color: var(--text-dim); font-size: 13px; font-weight: 500; }
-.reading-settings .tool-field { margin: 10px 0; }
-.reading-settings select, .reading-settings input[type='range'], .reading-settings button { height: 36px; border-color: var(--border-strong); border-radius: 8px; padding: 0 12px; background: var(--bg); color: var(--text); }
-.reading-range { display: grid; grid-template-columns: 108px minmax(0, 1fr) 62px; align-items: center; }
-.reading-settings .reading-range input { margin: 0; height: 28px; padding: 0; cursor: pointer; }
-.reading-range output { text-align: right; font-size: 13px; font-weight: 600; color: var(--text); }
-.reading-presets { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-top: 6px; }
-.reading-presets button[aria-pressed='true'] { background: var(--accent-soft); border-color: var(--accent); color: var(--control-accent-ink); font-weight: 600; }
-.reading-settings .reading-reset { margin-right: auto; border-color: transparent; background: transparent; color: var(--text-dim); }
-.reading-settings .reading-done { min-width: 80px; background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
-.reading-settings .reading-done:hover { background: color-mix(in srgb, var(--accent) 86%, var(--text)); color: var(--on-accent); }
-.reading-settings .reading-range input:disabled { cursor: default; }
 
 .recent-libraries .tool-body { display: grid; gap: 7px; }
 .recent-libraries .tool-status:empty { display: none; }

@@ -112,7 +112,7 @@ export function registerModelPlugin(ctx: DocumentToolsContext, clearEditorSelect
     clearEditorSelection()
   })
   const readSelection = (editorOnly = false) => {
-    if (document.querySelector('dialog[open]')) return
+    if (document.querySelector('dialog[open], #reading-settings:popover-open')) return
     const source = captureModelSelection(ctx, editorOnly, editorOnly)
     if (source) {
       if (enabled(TRANSLATE) && automaticTranslation() && !chat && !dragging) {

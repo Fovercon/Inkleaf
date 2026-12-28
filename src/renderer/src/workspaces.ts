@@ -1,6 +1,6 @@
 import type { LayoutMode, PaneLayout as Layout } from './state'
 import { activateLayout, snapshotLayout } from './layoutModes'
-import { element, input, toolDialog } from './toolDialog'
+import { element, input, toolDialog, toolPicker } from './toolDialog'
 import { baseName } from './util'
 export interface LibraryWorkspace { tabs: string[]; activeIndex: number; expanded: string[]; home?: boolean }
 interface LibraryVisit { openedAt: number; documents: number }
@@ -43,7 +43,7 @@ export function libraryWorkspace(root: string): LibraryWorkspace | undefined {
   return { tabs: value.tabs.filter(inside), activeIndex: value.activeIndex, expanded: value.expanded.filter(inside), home: value.home === true }
 }
 export function openLibraries(open: (root: string) => Promise<boolean>, choose: () => Promise<void>, onRemove?: () => void) {
-  const d = toolDialog('最近书库')
+  const d = toolPicker('最近书库')
   d.dialog.classList.add('recent-libraries')
   const dateFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' })
   const refresh = () => {

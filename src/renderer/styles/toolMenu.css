@@ -55,9 +55,15 @@
 .tool-menu-dialog .tool-menu button:enabled:is(:focus-visible, :hover) .icon { color: currentColor; }
 .tool-menu-dialog .tool-status { margin: 0; text-align: center; }
 .tool-menu-dialog .tool-status:not(:empty) { padding-block: 12px; }
-.tool-menu-dialog .tool-actions { align-items: center; }
-.tool-menu-dialog .tool-actions .tool-hint { margin-right: auto; }
-.tool-menu-dialog kbd { color: var(--text); }
+.tool-menu-dialog .palette-keys {
+  justify-content: flex-start;
+  gap: 6px clamp(8px, 3vw, 18px);
+  margin-top: 12px;
+  padding: 12px 0 0;
+  background: transparent;
+}
+.tool-menu-dialog .palette-keys span { white-space: nowrap; }
+.tool-menu-dialog .tool-menu:not(:has(.tool-first)) ~ .palette-keys span:not(:last-child) { display: none; }
 @media (max-height: 790px) {
   .tool-menu-dialog .tool-menu button { min-height: 36px; padding-block: 6px; }
 }
