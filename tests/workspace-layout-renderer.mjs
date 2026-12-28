@@ -182,7 +182,7 @@ app.whenReady().then(async()=>{
  checks.push('session restoration cannot restore a zero-width preview')
  await run('window.__completed=[];__layout.onPreviewRendered((c,p)=>__completed.push(p));window.__gate=new Promise(r=>window.__release=r);window.__seen=false;window.__slow=async(c,ctx)=>{if(ctx.filePath.endsWith("B.md")&&!__seen){__seen=true;await __gate}};__layout.registerPostProcessor(__slow,true)')
  await run('window.__pending=__layout.openFile('+JSON.stringify(other)+');void 0')
- await until('__seen');await run('__layout.setTheme("dark")')
+ await until('__seen');await run('__layout.setTheme(__layout.editor.dark ? "light" : "dark")')
  await until('__completed.some(p=>p.endsWith("B.md"))')
  await run('__release();__pending');assert.match(await run('__layout.preview.querySelector("h1").textContent'),/Current B/);assert.match(await run('__layout.outlineNav.textContent'),/Current B/);assert.doesNotMatch(await run('__layout.outlineNav.textContent'),/Current A/)
  checks.push('theme render during a delayed document render retains the current document and outline')
@@ -479,7 +479,7 @@ app.whenReady().then(async()=>{
  checks.push('layout profiles retain manual changes across restart, compress empty links and fit narrow windows')
 
  const sample=path.join(lib,'Typography.md')
- await fs.writeFile(sample,'# Typography\n\n[Top](#typography)\n\n> [!NOTE]\n> **Bold text**\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\n'+'Paragraph.\n\n'.repeat(80))
+ await fs.writeFile(sample,'# Typography\n\n[Top](#typography)\n\n> [!NOTE]\n> **Bold text**\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\n~~~js\nconst n = 1\n~~~\n\n'+'Paragraph.\n\n'.repeat(80))
  await openOutlineFile(sample)
  await until('__layout.previewScroll.scrollTop===0 && __layout.editor.lineAtTop()===1')
  await until('getComputedStyle(document.querySelector("#preview-pane > .pane-heading")).boxShadow==="none"')
@@ -528,23 +528,25 @@ app.whenReady().then(async()=>{
    await until('document.activeElement.id==="btn-reading-settings"')
  }
  checks.push('native plugin and update menus dismiss reading settings and return focus to the visible trigger')
+ await run('__layout.setTheme("auto")')
  await run('document.getElementById("btn-settings").focus();document.getElementById("btn-settings").click()')
- await until('document.activeElement.matches("#app-settings input[name=theme]:checked")')
+ await until('document.activeElement.matches("#app-settings input:is([name=day-theme],[name=night-theme]):checked")')
  for (const title of ['#settings-heading','#pc-heading','#ink-update-label']) {
    assert.equal(await run('getComputedStyle(document.querySelector('+JSON.stringify(title)+')).font'),dialogFont,title)
  }
- assert.ok(await run('document.querySelector(".system-swatch").textContent === (matchMedia("(prefers-color-scheme: dark)").matches ? "深色" : "浅色")'))
- for (const theme of ['light','sepia','green','xuan','mist','dark','midnight']) {
+ assert.ok(await run('document.querySelector("#follow-system").checked && document.body.dataset.theme === (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light")'))
+ await click('#follow-system')
+ for (const theme of ['light','sepia','green','xuan','mist','dark','midnight','inkstone']) {
    await run('document.querySelector('+JSON.stringify('#app-settings input[value="'+theme+'"]')+').click()')
    assert.equal(await run('document.body.dataset.theme'),theme)
    const tick = await run('(()=>{const swatch=document.querySelector(".theme-options :checked + .theme-swatch");const mark=getComputedStyle(swatch,"::after");return [mark.backgroundColor,getComputedStyle(swatch).backgroundColor]})()')
    assert.ok(contrast(tick) >= 4.5, theme + ' swatch check ' + tick)
-   assert.equal(await run('__layout.editor.dark'),theme==='dark'||theme==='midnight')
+   assert.equal(await run('__layout.editor.dark'),['dark','midnight','inkstone'].includes(theme))
    assert.equal(await run('getComputedStyle(document.querySelector(".cm-md-heading")).textDecorationLine'),'none')
-   assert.equal(await run('getComputedStyle(document.querySelector("#preview .md-callout")).getPropertyValue("--callout-tint").trim()'),theme==='dark'||theme==='midnight'?'14%':'7%')
+   assert.equal(await run('getComputedStyle(document.querySelector("#preview .md-callout")).getPropertyValue("--callout-tint").trim()'),['dark','midnight','inkstone'].includes(theme)?'14%':'7%')
    await until('!!document.querySelector("#preview a") && !!document.querySelector(".cm-lineNumbers .cm-gutterElement:not(:first-child):not(.cm-activeLineGutter)")')
    for (const [label,panel] of [
-     ['#app-settings label:has(input:checked)','#app-settings'],['#library-count','#sidebar'],['.status-shortcut kbd','#statusbar'],
+     ['.theme-options label:has(input:checked)','#app-settings'],['#library-count','#sidebar'],['.status-shortcut kbd','#statusbar'],
      ['#editor-pane .pane-heading','#editor-pane'],['#editor-pane .pane-heading small','#editor-pane'],
      ['.cm-md-mark','#editor-pane'],
      ['.cm-lineNumbers .cm-gutterElement:not(:first-child):not(.cm-activeLineGutter)','#editor-pane'],
@@ -569,7 +571,7 @@ app.whenReady().then(async()=>{
    assert.ok(contrast(saved)>=4.5, theme + ' saved ' + saved)
    assert.equal(await run('document.querySelector("#save-retry").hidden'),true)
  }
- checks.push('all seven palettes keep headings, update notes, line numbers, links, library actions, shortcuts and save status legible')
+ checks.push('all eight palettes keep headings, update notes, line numbers, links, library actions, shortcuts and save status legible')
  assert.ok(await run('document.getElementById("settings-reading").hidden && !document.getElementById("btn-reading-settings").hidden'))
  await run('document.getElementById("app-settings").hidePopover()')
  await click('#btn-home')
@@ -579,10 +581,12 @@ app.whenReady().then(async()=>{
  await run('document.getElementById("btn-settings").focus();document.getElementById("btn-settings").click()')
  win.webContents.debugger.attach('1.3')
  await win.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled',{enabled:true})
- await run('document.querySelector("#app-settings input[value=auto]").click();document.querySelector("#app-settings input:checked").focus()')
- assert.equal(await run('__layout.getState().theme'),'auto')
+ await until('document.activeElement.matches("#app-settings input[value=inkstone]:checked")')
+ assert.ok(await run('(()=>{const el=document.getElementById("app-settings");return el.scrollHeight<=el.clientHeight && el.scrollWidth<=el.clientWidth})()'), 'Appearance and services must fit at 780 x 540')
  await press('ArrowRight',39)
  await until('__layout.getState().theme==="light" && document.activeElement.matches("input[value=light]:checked")')
+ await press('Tab',9)
+ await until('document.activeElement.matches("[name=accent]:checked")')
  await press('Tab',9)
  await until('document.activeElement.id==="settings-reading"')
  await press(' ',32)
@@ -615,6 +619,7 @@ app.whenReady().then(async()=>{
  checks.push('reduced motion skips popover animations and rail transitions')
 
  await fs.mkdir(path.join(process.cwd(),'verify'),{recursive:true});await fs.writeFile(path.join(process.cwd(),'verify','workspace-layout.png'),(await win.webContents.capturePage()).toPNG())
+ await require(path.join(process.cwd(),'tests','appearance-checks.cjs'))({run, click, until, restart, contrast, checks, contents: () => win.webContents})
  console.log('LAYOUT_UI PASS '+JSON.stringify({checks}));clearTimeout(timer);finish(0)
 }).catch(e=>{console.error(e);finish(1)})
 `
