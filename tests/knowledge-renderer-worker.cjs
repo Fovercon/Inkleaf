@@ -16,6 +16,11 @@ async function until(code) {
 const ready = () => until(`document.querySelector('dialog[open]') && !document.querySelector('dialog[open]').hasAttribute('aria-busy')`)
 const command = async id => { await run(`document.dispatchEvent(new CustomEvent('mdr-test-command', { detail: {id: ${JSON.stringify(id)}} }))`); await ready() }
 const check = name => { checks++; console.log('PASS ' + name) }
+const enter = () => {
+  window.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Enter' })
+  window.webContents.sendInputEvent({ type: 'char', keyCode: '\r' })
+  window.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Enter' })
+}
 async function launch() {
   const booted = new Promise(resolve => ipcMain.once('app:renderer-ready', resolve))
   window = new BrowserWindow({ show: false, width: 1280, height: 900, webPreferences: { preload: path.join(temporary, 'preload.cjs'), sandbox: true, contextIsolation: true, backgroundThrottling: false } })
@@ -157,14 +162,23 @@ app.whenReady().then(async () => {
   await click('重命名');await ready();assert.match(await run(`document.querySelector('dialog').textContent`),/Renamed layout/)
   await click('删除');await ready();assert.doesNotMatch(await run(`document.querySelector('.tool-body').textContent`),/Renamed layout/)
   await click('关闭'); check('two libraries restore separate tabs and expanded folders; saved layout restores pane settings')
+  assert.deepEqual(await run(`[...document.querySelectorAll('#library-title button')].map(b => b.id)`), ['library-file-menu', 'sidebar-collapse'])
+  assert.equal(await run(`getComputedStyle(document.querySelector('#library-count')).borderWidth`), '0px')
+  await run(`document.querySelector('#sidebar-collapse').click(); document.querySelector('#btn-file-menu').click()`)
+  assert.ok(await run(`document.querySelector('#file-menu:popover-open #library-switch')?.offsetWidth > 0`))
+  await run(`document.querySelector('#file-menu').hidePopover(); document.querySelector('#sidebar-expand').click()`)
   const longRoot = path.join(root, 'deep-library/'.repeat(30), 'library')
   await run(`(() => {
     const store = JSON.parse(localStorage.getItem('inkleaf.workspaces.v1'))
     store.recent.push(${JSON.stringify(root + '/./')}, ${JSON.stringify(longRoot)}, ${JSON.stringify(longRoot + '//')})
     localStorage.setItem('inkleaf.workspaces.v1', JSON.stringify(store))
-    document.querySelector('#library-switch').click()
+    document.querySelector('#library-file-menu').click()
+    document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }))
   })()`)
+  assert.equal(await run('document.activeElement.id'), 'library-switch')
+  enter()
   await ready()
+  assert.ok(await run(`!document.querySelector('#file-menu:popover-open')`))
   const cards = await run(`[...document.querySelectorAll('.recent-library-open')].map(button => ({
     name: button.querySelector('strong').textContent, path: button.querySelector('.recent-library-path').textContent,
     metadata: button.querySelector('.recent-library-info').textContent, height: button.offsetHeight,
@@ -190,7 +204,42 @@ app.whenReady().then(async () => {
     await run(`document.querySelector('#btn-home').click(); __knowledge.idle()`)
     await until(`!!document.querySelector('#library-empty.visible .home-recent-item')`)
   }
+  const recent = await run('__knowledge.getState().recent')
+  const longTitle = '春日 <早晨> 与一份很长很长的出行计划'
+  const samples = [
+    path.join(root, '随笔', longTitle, longTitle + '.MD'),
+    path.join(secondRoot, '随笔', longTitle + '.md'),
+    path.join(root, '随笔', '短笺.md'), path.join(root, '随笔', '短笺', '短笺.md'),
+  ]
+  await run(`__knowledge.getState().recent.push(...${JSON.stringify(samples)}); document.querySelector('#tab-recent').click()`)
+  assert.deepEqual(await run(`[...document.querySelectorAll('#recent-list .ri-dir')].slice(-4).map(el=>el.textContent)`),
+    ['随笔', 'second-library/随笔', '随笔', '随笔/短笺'])
+  assert.deepEqual(await run(`[...document.querySelectorAll('#recent-list .ri-name')].slice(-4).map(el=>el.textContent)`),
+    [longTitle, longTitle, '短笺', '短笺'])
+  assert.ok(await run(`(() => {
+    const list = document.querySelector('#recent-list'), row = list.querySelector('button[aria-current=page]')
+    return row === list.firstElementChild && row.querySelector('.ri-name').textContent === 'Other'
+      && row.querySelector('svg').getBoundingClientRect().width === 14
+      && row.getBoundingClientRect().left === document.querySelector('.sidebar-tabs').getBoundingClientRect().left
+      && list.scrollWidth <= list.clientWidth && !list.innerHTML.includes(${JSON.stringify(temporary)})
+      && !document.querySelector('#library-title').innerHTML.includes(${JSON.stringify(temporary)})
+  })()`))
+  await run(`__knowledge.getState().recent = ${JSON.stringify(recent)}
+    document.querySelector('#tab-recent').click()`)
+  const focusRecent = name => run(`[...document.querySelectorAll('#recent-list button')].find(button =>
+    button.querySelector('.ri-name').textContent === ${JSON.stringify(name)}).focus()`)
+  await focusRecent('Note')
+  enter()
+  await until(`__knowledge.runtime.currentFile === ${JSON.stringify(file)} && document.activeElement.matches('#recent-list button:first-child[aria-current=page]')`)
+  await focusRecent('Second')
+  enter()
+  await until(`__knowledge.runtime.currentFile === ${JSON.stringify(secondFile)} && document.activeElement.matches('#recent-list.visible button:first-child[aria-current=page]')`)
+  await run(`__knowledge.openFile(${JSON.stringify(other)}, {fromRecent:true})`)
+  assert.deepEqual(await run(`[...document.querySelectorAll('#recent-list [aria-current] .ri-name')].map(el => el.textContent)`), ['Other'])
   await home()
+  assert.ok(await run(`!document.querySelector('#recent-list [aria-current]')`))
+  await run(`document.querySelector('#tab-files').click()`)
+  check('recent documents align with the tabs, shorten paths safely, keep keyboard focus and clear selection on home')
   await run(`document.querySelector('.home-library-item').click(); __knowledge.idle()`)
   assert.equal(await run('__knowledge.runtime.libraryRoot'), secondRoot)
   await run(`__knowledge.openFile(${JSON.stringify(nestedFile)},{newTab:true})`)
@@ -264,11 +313,6 @@ app.whenReady().then(async () => {
   assert.deepEqual(await run(`[...document.querySelectorAll('[data-tag="project"] > span')].map(span => span.textContent)`), ['#', 'project', '1'])
   await run(`document.querySelector('#tag-list summary').focus()`)
   assert.ok(await run(`document.activeElement.matches('#tag-list summary')`))
-  const enter = () => {
-    window.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Enter' })
-    window.webContents.sendInputEvent({ type: 'char', keyCode: '\r' })
-    window.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Enter' })
-  }
   enter()
   await until(`!!document.querySelector('#tag-list details[open]')`)
   assert.equal(await run(`document.querySelector('[data-tag="project/ink"] .tg-name').textContent`), 'ink')

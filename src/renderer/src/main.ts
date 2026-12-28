@@ -4,16 +4,19 @@ import '../styles/codeBlockTools.css'
 import 'katex/dist/katex.min.css'
 
 import { getState, saveState, runtime, PaneKey, ThemePref } from './state'
-import { escapeHtml, documentDirectory, documentRoot } from './util'
+import { baseName, documentRoot } from './util'
+import { recentDocuments } from './recentDocuments'
 import { renderHomeActivity } from './home'
-import { applyTheme, setTheme, onThemeChange, isDark, setupThemePicker } from './theme'
+import { applyTheme, setTheme, onThemeChange, isDark } from './theme'
+import { setupAppearancePicker } from './appearancePicker'
 import { themes } from '../../shared/themes'
 import { FileTree } from './fileTree'
 import { reviewSaveConflict, ConflictDeferred } from './saveConflictDialog'
 import { EditorPane, SaveConflict, writeDraft } from './editor'
-import { clearPreview, renderPreview, ensurePreview, snapshotForExport, handleLinkClick, setTaskToggleHandler, onPreviewRendered } from './preview'
+import { clearPreview, currentPreviewSignal, renderPreview, ensurePreview, snapshotForExport, handleLinkClick, setTaskToggleHandler, onPreviewRendered } from './preview'
 import { DocumentOutline } from './outline'
 import { setupSync } from './syncScroll'
+import { preserveReadingPosition } from './readingPosition'
 import { setupLightbox } from './lightbox'
 import { openPalette } from './commandPalette'
 import { buildStandaloneHtml, chooseDiagramFallback } from './export'
@@ -39,7 +42,7 @@ import { normalizeLibraryRoot, recentLibraryRoots, rememberLibrary, saveLibraryW
 import { openAdvancedSearch, openTagRename } from './searchTools'
 import { revealSearchResult, verifySearchRevision } from './searchResult'
 import type { SearchMatch } from '../../shared/knowledge'
-import { applyReadingSettings, openReadingSettings } from './readingSettings'
+import { setupReadingSettings, openReadingSettings, setupPreferenceFeedback } from './readingSettings'
 import { openDocumentTools } from './toolMenu'
 import { element } from './toolDialog'
 import { registerPanel, listPanels, getPanel, attachPanelResizers, fitWorkspace, type PanelDef, type PanelSlot } from './panels'
@@ -137,20 +140,14 @@ function registerBuiltinPanels() {
 let modelDocument: string | null | undefined
 let preferredRail: PanelSlot | undefined
 
+function keepReadingPosition(change: () => void) {
+  preserveReadingPosition(previewScroll, preview, change)
+}
+
 function applyWorkspaceMode() {
-  // Reflow can change line wrapping considerably. Keep the same paragraph in
-  // view when moving between a wide reading surface and a split editor.
-  const top = previewScroll.getBoundingClientRect().top
-  const anchor = previewScroll.scrollTop > 0 && previewScroll.clientHeight
-    ? [...preview.children].find(node => node.getBoundingClientRect().bottom > top)
-    : undefined
-  const offset = anchor ? anchor.getBoundingClientRect().top - top : 0
   preferredRail = undefined
   positionPanes(() => {
-    applyLayout()
-    if (anchor && previewScroll.clientHeight) {
-      previewScroll.scrollTop += anchor.getBoundingClientRect().top - previewScroll.getBoundingClientRect().top - offset
-    }
+    keepReadingPosition(applyLayout)
     applyFocusModes()
     editor.setTypewriter(getState().typewriter)
   }, true)
@@ -233,7 +230,10 @@ function openRecentDocument(path: string, newTab: boolean) {
 }
 
 function showRecentLibraries() {
-  openLibraries(openLibrary, openFolderAction, renderHome)
+  openLibraries(openLibrary, openFolderAction, () => {
+    renderHome()
+    if (getState().sidebarTab === 'recent') renderRecent()
+  })
 }
 
 function togglePane(key: PaneKey) {
@@ -305,7 +305,7 @@ function updateLibraryFeedback() {
   document.body.classList.toggle('library-loading', busy)
   sidebar.setAttribute('aria-busy', String(libraryLoads > 0))
   $('#home-activity').inert = busy || choosingFile
-  for (const id of ['btn-open-folder', 'empty-open-folder', 'btn-open-file', 'empty-open-file', 'library-open-file', 'btn-new-file', 'library-new-file', 'empty-switch-library', 'home-switch-library']) {
+  for (const id of ['btn-open-folder', 'empty-open-folder', 'btn-open-file', 'empty-open-file', 'library-open-file', 'btn-new-file', 'library-new-file', 'library-switch', 'empty-switch-library', 'home-switch-library']) {
     const button = $('#' + id) as HTMLButtonElement
     button.disabled = busy || choosingFile
     button.classList.toggle('is-loading', busy && (id === 'btn-open-folder' || id === 'empty-open-folder'))
@@ -335,6 +335,14 @@ function rememberCurrentWorkspace() {
   if (runtime.libraryRoot) saveLibraryWorkspace(runtime.libraryRoot, {
     tabs: tabs.paths(), activeIndex: tabs.activeIndex, expanded: getState().expandedDirs, home: session.showHome === true,
   })
+}
+
+function setLibraryName(root: string | null) {
+  const name = root ? baseName(root) || '书库' : '我的书库'
+  $('#library-name').textContent = name
+  const menu = $('#library-file-menu')
+  menu.title = name + ' · 新建或打开文件、切换书库'
+  menu.setAttribute('aria-label', name + '，文件与书库菜单')
 }
 
 type OpenLibraryOptions = { restoreSession?: boolean; deferActivation?: boolean; forDocument?: boolean }
@@ -372,10 +380,9 @@ async function openLibraryNow(root: string, options?: OpenLibraryOptions): Promi
     state.expandedDirs = remembered?.expanded ?? state.expandedDirs.filter(path => isInLibrary(path, normalized))
     const documentCount = tree.load(treeData, true)
     saveState()
-    setSidebarTab('files')
-    $('#library-name').textContent = normalized.split('/').pop() || '书库'
-    $('#library-file-menu').title = normalized + ' · 新建文件、打开文件或书库'
+    setLibraryName(normalized)
     rememberLibrary(normalized, documentCount)
+    setSidebarTab(options?.deferActivation && state.sidebarTab === 'recent' ? 'recent' : 'files')
     if (remembered?.tabs.length) {
       tabs.restorePaths(remembered.tabs, remembered.activeIndex)
       if (remembered.home || options?.deferActivation) closeFileUi(true)
@@ -663,6 +670,7 @@ function closeFileUi(keepTabs = false) {
   void window.mdr.setWindowFile(null)
   void window.mdr.setWindowEdited(false)
   tree.markSelected(null)
+  $('#recent-list').querySelector('[aria-current]')?.removeAttribute('aria-current')
   editor.clear()
   clearPreview(preview)
   outline.clear()
@@ -882,28 +890,28 @@ function setSidebarTab(tab: 'files' | 'recent' | 'tags') {
   if (tab === 'tags') void renderTags()
 }
 
+// Keep keyboard focus on the same document when it moves to the top of the list.
+// Its absolute path must stay out of the DOM, including tooltips.
+const recentPaths = new WeakMap<Element, string>()
 function renderRecent() {
   const host = $('#recent-list')
-  host.innerHTML = ''
-  const rec = getState().recent
-  if (!rec.length) {
-    const empty = document.createElement('div')
-    empty.className = 'recent-empty'
-    empty.textContent = '暂无最近文件'
-    host.appendChild(empty)
-    return
+  const focused = document.activeElement && recentPaths.get(document.activeElement)
+  let restore = $('#tab-recent')
+  const documents = recentDocuments(getState().recent, runtime.libraryRoot, recentLibraryRoots())
+  host.replaceChildren()
+  if (!documents.length) host.append(element('div', '暂无最近文件', 'recent-empty'))
+  for (const { path, name, directory, label } of documents) {
+    const item = element('button', '', 'recent-item')
+    item.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#i-file"/></svg>'
+    item.append(element('span', name, 'ri-name'), element('span', directory, 'ri-dir'))
+    item.setAttribute('aria-label', label)
+    if (path === runtime.currentFile) item.setAttribute('aria-current', 'page')
+    item.onclick = e => openRecentDocument(path, e.metaKey || e.ctrlKey)
+    recentPaths.set(item, path)
+    if (path === focused) restore = item
+    host.append(item)
   }
-  const roots = recentLibraryRoots()
-  rec.forEach((p) => {
-    const item = document.createElement('div')
-    item.className = 'recent-item'
-    const name = p.split('/').pop() ?? p
-    const root = documentRoot(p, runtime.libraryRoot, roots)
-    const dir = documentDirectory(p, root, root !== runtime.libraryRoot) || '书库根目录'
-    item.innerHTML = `<div class="ri-name">${escapeHtml(name)}</div><div class="ri-dir">${escapeHtml(dir)}</div>`
-    item.addEventListener('click', e => openRecentDocument(p, e.metaKey || e.ctrlKey))
-    host.appendChild(item)
-  })
+  if (focused) restore.focus()
 }
 
 /** 标签面板：聚合标签 → 点击展开该标签下的文档 */
@@ -1156,8 +1164,7 @@ async function closeLibrary() {
       tree.load([], true)
       const filterInput = $('#tree-filter-input') as HTMLInputElement
       filterInput.value = ''
-      $('#library-name').textContent = '我的书库'
-      $('#library-file-menu').title = '新建文件、打开文件或书库'
+      setLibraryName(null)
       libraryFailure = null
       updateLibraryFeedback()
       applyLayout()
@@ -1256,19 +1263,37 @@ function registerBuiltinCommands() {
 }
 
 function setupAppSettings() {
+  setupPreferenceFeedback()
   const trigger = $('#btn-settings'), popover = $('#app-settings')
-  const choices = setupThemePicker($('#app-settings .theme-options'))
-  const align = () => {
-    const anchor = trigger.getBoundingClientRect()
-    popover.style.setProperty('--settings-top', `${anchor.bottom + 6}px`)
-    popover.style.setProperty('--settings-right', `${window.innerWidth - anchor.right}px`)
+  setupAppearancePicker(popover, change => positionPanes(() => keepReadingPosition(change), true))
+  for (const panel of document.querySelectorAll<HTMLElement>('.settings-popover')) {
+    const align = () => {
+      const reading = $('#btn-reading-settings')
+      const atReading = panel.id === 'reading-settings' && !reading.hidden
+      const anchor = (atReading ? reading : trigger).getBoundingClientRect()
+      panel.style.setProperty('--settings-top', `${anchor.bottom + 6}px`)
+      // A narrow split would put almost the whole preview behind the panel.
+      // Use the editor side of the divider in that case.
+      const edge = previewScroll.getBoundingClientRect().left
+      const split = atReading && editorPane.clientWidth && previewScroll.clientWidth
+      let right = `${window.innerWidth - anchor.right}px`
+      if (split && window.innerWidth - edge < 600) {
+        right = `${window.innerWidth - edge + 8}px`
+      } else if (atReading) {
+        right = `calc(${window.innerWidth - anchor.left}px - var(--settings-width))`
+      }
+      panel.style.setProperty('--settings-right', right)
+    }
+    // Measure after responsive sidebars have settled, including when a panel
+    // changes size without a window resize.
+    const observer = new ResizeObserver(align)
+    panel.addEventListener('beforetoggle', event => {
+      if (event.newState === 'closed') return observer.disconnect()
+      align()
+      observer.observe($('#titlebar'))
+      if (panel.id === 'reading-settings') observer.observe(previewScroll)
+    })
   }
-  popover.addEventListener('beforetoggle', event => {
-    if (event.newState !== 'open') return
-    align()
-    for (const choice of choices) choice.autofocus = choice.checked
-  })
-  window.addEventListener('resize', () => { if (popover.matches(':popover-open')) align() })
   const open = (showDialog: () => void) => {
     popover.hidePopover()
     trigger.focus()
@@ -1339,8 +1364,7 @@ function setupActions() {
   setupRailButtons('sidebar', () => runCommand('toggle-sidebar'))
   for (const id of ['library-switch', 'empty-switch-library', 'home-switch-library']) $('#'+id).addEventListener('click', showRecentLibraries)
   setupAppSettings()
-  $('#btn-reading-settings').addEventListener('click', openReadingSettings)
-  applyReadingSettings()
+  setupReadingSettings(change => positionPanes(() => keepReadingPosition(change), true))
   $('#btn-tools').addEventListener('click', openDocumentTools)
   // 工具栏与空状态按钮统一走命令分发
   $('#btn-open-folder').addEventListener('click', () => runCommand('open-folder'))
@@ -1359,6 +1383,11 @@ function setupActions() {
 
   // 菜单 / Dock 菜单动作 → 命令注册表；open-path:<path> 为系统文件打开的专用通道
   window.mdr.onMenu((action) => {
+    // Native menu clicks bypass light dismissal. Both overlays render below
+    // the browser's top layer and need to capture the restored toolbar focus.
+    if (action === 'plugins' || action === 'check-updates') {
+      document.querySelector<HTMLElement>('.settings-popover:popover-open, #file-menu:popover-open, #layout-menu:popover-open')?.hidePopover()
+    }
     if (runCommand(action)) return
     if (action.startsWith('open-path:')) {
       const p = action.slice('open-path:'.length)
@@ -1537,8 +1566,11 @@ async function boot() {
     clearTimeout(pluginRenderTimer)
     // Wait for activation to settle before rendering newly registered hooks.
     if (pluginSnapshot().some(plugin => plugin.state === 'activating')) return
+    // A newer preview already uses these hooks. Replacing it would drop the user's selection.
+    const signal = currentPreviewSignal()
+    if (!signal) return
     pluginRenderTimer = setTimeout(() => {
-      if (runtime.currentFile) void renderPreview(previewScroll, preview, editor.getContent(), runtime.currentFile)
+      if (!signal.aborted && runtime.currentFile) void renderPreview(previewScroll, preview, editor.getContent(), runtime.currentFile)
     }, 50)
   })
   applyTheme()

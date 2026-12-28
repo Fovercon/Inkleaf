@@ -495,6 +495,14 @@ app.whenReady().then(async () => {
     const fold = () => run(window, 'document.querySelector(\'.cm-foldGutter span[title="折叠"]\').click()')
     const folded = () => run(window, '!!document.querySelector(".cm-frontmatter .cm-foldPlaceholder")')
     const visible = () => run(window, 'document.querySelector(".cm-content").textContent')
+    const properties = () => run(window, '[...document.querySelectorAll(".cm-md-properties")].map(el=>el.textContent)')
+    assert.deepEqual(await properties(), ['---', 'title: 纸上', 'tags: [reading]', '---'])
+    assert.ok(await run(window, `(() => {
+      const row = document.querySelectorAll('.cm-md-properties')[1]
+      const title = row.firstElementChild ?? row
+      const body = document.querySelector('.cm-md-heading:not(.cm-md-mark, .cm-md-properties *)')
+      return getComputedStyle(title).fontWeight === '400' && getComputedStyle(title).color !== getComputedStyle(body).color
+    })()`))
     await fold()
     assert.equal(await folded(), true)
     assert.doesNotMatch(await visible(), /title: 纸上/)
@@ -526,7 +534,67 @@ app.whenReady().then(async () => {
     assert.equal(await folded(), false)
     assert.equal((await snapshot(window)).content, metadata)
     assert.equal(context.files.get(A), metadata)
+    await run(window, 'window.__docRegression.editor.view.dispatch({changes:{from:4,insert:"["}})')
+    assert.deepEqual(await properties(), [], 'invalid metadata must remain fully visible for repair')
+    assert.equal(await run(window, 'window.__docRegression.undo()'), true)
+    assert.equal((await properties()).length, 4)
   }, [[A, metadata]])
+  const sample = '# 墨页\n\n> **清晨** [[B#Destination|小径]]\n\n`[[C]]`\n\n~~~js\nconst text = "[[D]]"\n~~~'
+  await scenario('markdown-ink-follows-paper-without-changing-code-or-history', { libraryRoot: ROOT, lastFile: A }, async (window, context) => {
+    await until(() => run(window, '[...document.querySelectorAll(".cm-line span")].some(el=>el.textContent==="const")'), 'embedded JS highlighting')
+    for (const theme of ['light', 'inkstone']) {
+      await run(window, `document.dispatchEvent(new CustomEvent("mdr-test-theme", {detail:{theme:"${theme}"}}))`)
+      assert.equal((await snapshot(window)).editorDark, theme === 'inkstone')
+      await run(window, 'window.__docRegression.editor.view.dispatch({selection:{anchor:0,head:1}})')
+      const ink = await run(window, `(() => {
+        const marks = [...document.querySelectorAll('.cm-md-mark')]
+        const keyword = [...document.querySelectorAll('.cm-line span')].find(el => el.textContent === 'const')
+        const style = el => getComputedStyle(el)
+        return {
+          marks: marks.map(el => el.textContent),
+          distinct: style(marks[1]).color !== style(document.querySelector('.cm-content')).color,
+          selected: style(marks[0]).color !== style(marks[1]).color,
+          code: style(keyword).color !== style(document.querySelector('.cm-content')).color,
+        }
+      })()`)
+      assert.deepEqual(ink.marks.filter(text => /[#>*\[\]]/.test(text)), ['#','>','**','**','[[',']]'])
+      assert.ok(ink.distinct && ink.selected && ink.code)
+    }
+    assert.equal((await snapshot(window)).content, sample)
+    assert.equal((await snapshot(window)).undoDepth, 0)
+    assert.deepEqual(context.writes, [])
+  }, [[A, sample]])
+  await scenario('tool-write-keeps-valid-ink-and-selection-through-undo', { libraryRoot: ROOT, lastFile: A }, async window => {
+    const selection = () => run(window, 'window.__docRegression.editor.sourceSelection()')
+    await run(window, 'window.__docRegression.editor.view.dispatch({selection:{anchor:4,head:2}})')
+    await run(window, 'window.__docRegression.editor.replaceContent("# 墨页 新写入")')
+    assert.equal((await snapshot(window)).content, '# 墨页 新写入')
+    assert.deepEqual(await selection(), { from: 2, to: 4 })
+    assert.equal(await run(window, 'window.__docRegression.undo()'), true)
+    assert.equal((await snapshot(window)).content, sample)
+    assert.deepEqual(await selection(), { from: 2, to: 4 })
+    await run(window, 'window.__docRegression.editor.replaceContent("")')
+    assert.deepEqual(await selection(), { from: 0, to: 0 })
+    assert.equal(await run(window, 'document.querySelectorAll(".cm-selected-ink").length'), 0)
+  }, [[A, sample]])
+  const multiple = '# 墨页\r\n😀\r\n尾声'
+  await scenario('tool-write-maps-multiple-selections-with-crlf-and-emoji', { libraryRoot: ROOT, lastFile: A }, async window => {
+    await run(window, `(() => {
+      const view = window.__docRegression.editor.view
+      const Selection = view.state.selection.constructor
+      view.dispatch({selection:Selection.create([Selection.range(4,2), Selection.range(5,7), Selection.range(8,10)], 1)})
+    })()`)
+    const ranges = () => run(window, 'window.__docRegression.editor.view.state.selection.ranges.map(r => [r.anchor, r.head])')
+    // Both emoji share a trailing UTF-16 code unit. No cursor may split the replacement.
+    const replacement = multiple.replace('😀', '新\u{1fa00}')
+    await run(window, 'window.__docRegression.editor.replaceContent(' + JSON.stringify(replacement) + ')')
+    assert.equal((await snapshot(window)).content, replacement)
+    assert.deepEqual(await ranges(), [[4,2], [8,8], [9,11]])
+    assert.deepEqual(await run(window, 'window.__docRegression.editor.sourceSelection()'), { from: 9, to: 9 })
+    assert.equal(await run(window, 'window.__docRegression.undo()'), true)
+    assert.equal((await snapshot(window)).content, multiple)
+    assert.deepEqual(await ranges(), [[4,2], [5,7], [8,10]])
+  }, [[A, multiple]])
   await scenario('undo-and-dark-theme-survive-document-roundtrip', { libraryRoot: ROOT, lastFile: A }, async (window, context) => {
     await run(window, 'document.dispatchEvent(new CustomEvent("mdr-test-theme", {detail:{theme:"dark"}}))')
     await type(window, ' UNDO MARK'); await open(window, B, true); await open(window, A)

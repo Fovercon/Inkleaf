@@ -1,4 +1,33 @@
-/* markdown preview typography — benchmarked against Typora / GitHub rendering */
+/* Paper colour, reading style and the explicit body font are independent. */
+body[data-style='classic'] :is(#preview, .reading-sample) {
+  --reading-default-font: var(--font-serif);
+  --reading-heading-font: var(--font-serif);
+}
+body[data-style='modern'] :is(#preview, .reading-sample) {
+  --reading-default-font: var(--font-ui);
+  --reading-heading-font: var(--font-ui);
+}
+
+@media screen {
+  /* Paint one small, seamless tile behind the text. No overlay over selection,
+     code or images. Standalone HTML has the preview directly inside body. */
+  body[data-style='classic'][data-texture='on'] #preview-pane,
+  body[data-style='classic'][data-texture='on']:has(> #preview.md-preview) {
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='192' height='192'%3E%3Cfilter id='grain' x='0' y='0' width='100%25' height='100%25' color-interpolation-filters='sRGB'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 3 0 0 -1 0 3 0 0 -1 0 3 0 0 -1 0 0 0 0 1'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23grain)' opacity='.02'/%3E%3C/svg%3E");
+  }
+
+  /* Keep the header height constant so revealing the hairline never moves
+     the paragraph or the scroll position. Preserve the immersive fade. */
+  #editor-pane.pane-collapsed ~ #preview-pane > .pane-heading {
+    box-shadow: none;
+    transition: border-bottom-color .16s ease, opacity .16s ease;
+  }
+  #editor-pane.pane-collapsed ~ #preview-pane:not(.scrolled) > .pane-heading {
+    border-bottom-color: transparent;
+  }
+  #editor-pane.pane-collapsed ~ #preview-pane #preview { padding-top: 48px; }
+  #editor-pane.pane-collapsed ~ #preview-pane #preview > h1:first-child { margin-top: 0; }
+}
 
 .md-preview {
   max-width: var(--reading-max-width, 800px);
@@ -137,6 +166,7 @@
   padding: 0.18em 0.45em;
   border-radius: 5px;
 }
+#preview code:not(pre code) { margin-inline: .12em; }
 .md-preview pre {
   background: var(--code-bg);
   border: 1px solid var(--border);
@@ -176,29 +206,31 @@
 .md-preview tbody tr:hover td { background: var(--hover); }
 
 /* Document-specific details keep callouts and embedded plugin previews independent. */
-body[data-theme='xuan'] #preview :is(h1, h2) {
+body[data-style='classic'] #preview :is(h1, h2) {
   letter-spacing: .055em;
   border-bottom: 3px double var(--border-strong);
 }
-body[data-theme='xuan'] #preview blockquote:not(.md-callout) {
+body[data-style='classic'] #preview blockquote:not(.md-callout) {
   color: var(--text);
   border-left-width: 2px;
   border-radius: 0;
   padding-inline: 1.4em;
 }
-body[data-theme='xuan'] #preview pre { border-radius: 3px; }
-body[data-theme='xuan'] #preview th { border-bottom: 2px solid var(--accent); }
-body:is([data-theme='mist'], [data-theme='midnight']) #preview :is(h1, h2) {
+body[data-style='classic'] #preview :is(pre, .document-toc, .code-diagram, .image-error, .mermaid-error) {
+  border-radius: 4px;
+}
+body[data-style='classic'] #preview th { border-bottom: 2px solid var(--accent); }
+body[data-style='modern'] #preview :is(h1, h2) {
   font-weight: 650;
   letter-spacing: 0;
   border-bottom-color: var(--border-strong);
 }
-body:is([data-theme='mist'], [data-theme='midnight']) #preview blockquote:not(.md-callout) {
+body[data-style='modern'] #preview blockquote:not(.md-callout) {
   background: var(--accent-soft);
   color: var(--text);
 }
-body:is([data-theme='mist'], [data-theme='midnight']) #preview pre { border-color: var(--border-strong); }
-body:is([data-theme='mist'], [data-theme='midnight']) #preview th {
+body[data-style='modern'] #preview pre { border-color: var(--border-strong); }
+body[data-style='modern'] #preview th {
   color: var(--text);
   background: var(--accent-soft);
 }
@@ -238,6 +270,24 @@ body:is([data-theme='mist'], [data-theme='midnight']) #preview th {
   border-top: 1px solid var(--border-strong);
   margin: 2.2em 0;
 }
+@media screen and (forced-colors: none) {
+  body[data-style='classic'] #preview hr:not(.footnotes-sep, .footnotes hr) {
+    width: min(11em, 46%);
+    margin-inline: auto;
+    border: 0;
+    overflow: visible;
+    background: linear-gradient(var(--border-strong), var(--border-strong)) left center / calc(50% - .75em) 1px space no-repeat;
+  }
+  body[data-style='classic'] #preview hr:not(.footnotes-sep, .footnotes hr)::before {
+    content: '';
+    display: block;
+    width: 5px;
+    height: 5px;
+    margin: auto;
+    background: var(--accent);
+    transform: rotate(45deg);
+  }
+}
 
 .md-preview .katex-display { overflow-x: auto; overflow-y: hidden; padding: 4px 0; }
 
@@ -255,7 +305,7 @@ body:is([data-theme='mist'], [data-theme='midnight']) #preview th {
 }
 .md-preview .mermaid-error-msg { color: var(--error-text); font-size: 13px; margin-bottom: 6px; }
 
-/* code highlight tokens (GitHub-inspired, light + dark) */
+/* Code highlight tokens follow the paper palette. */
 .md-preview .hljs-keyword, .md-preview .hljs-selector-tag, .md-preview .hljs-meta { color: var(--hl-keyword); }
 .md-preview .hljs-string, .md-preview .hljs-regexp { color: var(--hl-string); }
 .md-preview .hljs-comment, .md-preview .hljs-quote { color: var(--hl-comment); font-style: italic; }

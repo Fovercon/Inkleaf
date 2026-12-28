@@ -4,7 +4,7 @@ import { getCommand, runCommand } from './commands'
 import { openSelectionAction, selectionActionEnabled } from './modelReader'
 import { formatShortcut } from './platform'
 import { runtime } from './state'
-import { element, toolDialog } from './toolDialog'
+import { element, toolPicker } from './toolDialog'
 
 type Tool = [id: string, icon: string, key?: string, alias?: string]
 
@@ -24,7 +24,7 @@ export function openDocumentTools() {
   if (document.querySelector('dialog[open]:not(.tool-menu-dialog), #pc-overlay.visible, .ink-update-overlay:not([hidden]), body.lb-open')) return
   const existing = document.querySelector<HTMLInputElement>('dialog.tool-menu-dialog[open] .tool-search input')
   if (existing) { existing.focus(); return }
-  const d = toolDialog('创作与知识工具')
+  const d = toolPicker('创作与知识工具')
   d.dialog.classList.add('tool-menu-dialog')
   d.body.classList.add('tool-menu')
   d.body.id = 'tool-results'
@@ -39,9 +39,13 @@ export function openDocumentTools() {
   search.setAttribute('aria-controls', d.body.id)
   field.append(icon('search'), search)
   d.body.before(field)
-  const keys = element('span', '', 'tool-hint')
-  keys.innerHTML = '<kbd>↑</kbd> <kbd>↓</kbd> 选择　<kbd>Enter</kbd> 执行'
-  d.footer.prepend(keys)
+  d.footer.classList.add('palette-keys')
+  d.footer.id = 'tool-shortcuts'
+  d.footer.innerHTML = `
+    <span><kbd>↑</kbd><kbd>↓</kbd> 选择</span>
+    <span><kbd>Enter</kbd> 执行</span>
+    <span><kbd>Esc</kbd> 关闭</span>`
+  search.setAttribute('aria-describedby', d.footer.id)
 
   function section(title: string) {
     const group = element('section')
