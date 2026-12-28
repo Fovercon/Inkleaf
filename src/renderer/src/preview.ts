@@ -237,6 +237,12 @@ interface LastRender {
 }
 
 let last: LastRender | null = null
+
+/** Aborted when the preview is replaced or cleared. */
+export function currentPreviewSignal(): AbortSignal | undefined {
+  return last?.controller.signal
+}
+
 const renderedListeners = new Set<(container: HTMLElement, filePath: string | null) => void>()
 export function onPreviewRendered(listener: (container: HTMLElement, filePath: string | null) => void): () => void {
   renderedListeners.add(listener)

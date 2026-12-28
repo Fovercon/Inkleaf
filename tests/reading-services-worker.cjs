@@ -750,13 +750,24 @@ app.whenReady().then(async () => {
   await edit('# Reader\nA **bold idea** for selection.\n')
   await until(`!!document.querySelector('#preview strong')`)
   const beforeReaderClick = received.length
-  const readerButton = await run(`(() => {
+  // A document render can finish before the plugin refresh timer fires, e.g. at startup.
+  const { readerButton, connected, selection } = await run(`(async () => {
+    window.ink.disable('bundled.graphviz')
+    await window.ink.enable('bundled.graphviz')
+    await __features.render()
+    const strong = document.querySelector('#preview strong')
     const range = document.createRange()
-    range.selectNodeContents(document.querySelector('#preview strong'))
+    range.selectNodeContents(strong)
     getSelection().removeAllRanges(); getSelection().addRange(range)
+    await new Promise(resolve => setTimeout(resolve, 100))
     const rect = document.getElementById('btn-ai-reader').getBoundingClientRect()
-    return { x: Math.round(rect.x + rect.width / 2), y: Math.round(rect.y + rect.height / 2) }
+    return {
+      readerButton: { x: Math.round(rect.x + rect.width / 2), y: Math.round(rect.y + rect.height / 2) },
+      connected: strong.isConnected, selection: getSelection().toString(),
+    }
   })()`)
+  assert.equal(connected, true, 'a delayed plugin refresh replaced the newer preview')
+  assert.equal(selection, 'bold idea')
   const clickReader = async () => {
     for (const type of ['mousePressed', 'mouseReleased']) {
       await input.sendCommand('Input.dispatchMouseEvent', { ...readerButton, type, button: 'left', clickCount: 1 })
