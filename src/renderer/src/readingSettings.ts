@@ -1,82 +1,95 @@
-import { getState, readingDefaults, saveState, type ReadingFont } from './state'
-import { toolDialog, element, input } from './toolDialog'
+import '../styles/readingSettings.css'
+import { getState, readingDefaults, runtime, saveState, type ReadingFont } from './state'
 
-function applyTypography(target: HTMLElement) {
-  const { readingFont, readingLineHeight } = getState()
-  if (readingFont === 'theme') target.style.removeProperty('--reading-font')
-  else target.style.setProperty('--reading-font', readingFont === 'serif' ? 'var(--font-serif)' : 'var(--font-ui)')
-  target.style.setProperty('--reading-line-height', String(readingLineHeight))
-}
-
-export function applyReadingSettings() {
-  const state = getState(), preview = document.getElementById('preview')!
-  preview.style.setProperty('--reading-max-width', state.readingFit ? 'none' : `${state.readingWidth}px`)
-  preview.style.setProperty('--reading-padding', `${state.readingPadding}px`)
-  applyTypography(preview)
-}
-
-function choice(label: string, options: Record<string, string>) {
-  const wrap = element('label', label, 'tool-field'), field = element('select')
-  field.setAttribute('aria-label', label)
-  for (const [value, name] of Object.entries(options)) field.append(new Option(name, value))
-  wrap.append(field)
-  return { wrap, field }
-}
-
-function range(label: string, min: number, max: number, step: number) {
-  const { wrap, field } = input(label, '', 'range')
-  field.min = String(min); field.max = String(max); field.step = String(step)
-  const value = element('output')
-  wrap.classList.add('reading-range')
-  wrap.append(value)
-  return { wrap, field, value }
-}
-
+/** The command palette and the home page have no direct popover invoker. */
 export function openReadingSettings() {
-  const d = toolDialog('阅读排版'), state = getState()
-  d.dialog.classList.add('reading-settings')
-  const excerpt = document.querySelector('#preview > p')?.textContent?.trim().slice(0, 120)
-  const sample = element('div', excerpt && excerpt.length >= 32 ? excerpt : '明月松间照，清泉石上流。\n竹喧归浣女，莲动下渔舟。', 'md-preview reading-sample')
-  const paper = element('div', '', 'reading-paper')
-  paper.append(sample)
-  const row = element('div', '', 'tool-row')
-  const font = choice('正文字体', { theme: '跟随主题', serif: '衬线体（宋体）', sans: '无衬线体（黑体）' })
-  const mode = choice('正文宽度模式', { fixed: '限制最大宽度', fit: '铺满阅读区域' })
-  row.append(font.wrap, mode.wrap)
-  const spacing = range('正文行距', 1.4, 2.4, 0.1)
-  const width = range('最大宽度（像素）', 640, 1600, 20)
-  const padding = range('左右留白（像素）', 12, 64, 2)
-  d.body.append(paper, row, spacing.wrap, width.wrap, padding.wrap)
-  const presets = element('div', '', 'reading-presets')
-  const presetButtons = new Map<number, HTMLButtonElement>()
-  d.body.append(element('div', '宽度预设', 'reading-caption'), presets)
-  const refresh = () => {
-    applyTypography(sample)
-    font.field.value = state.readingFont
-    mode.field.value = state.readingFit ? 'fit' : 'fixed'
-    spacing.field.value = String(state.readingLineHeight)
-    spacing.value.textContent = `${state.readingLineHeight.toFixed(1)} 倍`
-    width.field.value = String(state.readingWidth)
-    padding.field.value = String(state.readingPadding)
-    width.field.disabled = state.readingFit
-    width.value.textContent = state.readingFit ? '自动' : `${state.readingWidth} px`
-    padding.value.textContent = `${state.readingPadding} px`
-    for (const [n, button] of presetButtons) button.setAttribute('aria-pressed', String(!state.readingFit && n === state.readingWidth))
+  const trigger = document.getElementById('btn-reading-settings')!
+  const anchor = trigger.hidden ? document.getElementById('btn-settings')! : trigger
+  anchor.focus({ preventScroll: true })
+  document.getElementById('reading-settings')!.showPopover()
+}
+
+export function setupReadingSettings(reflow: (change: () => void) => void) {
+  const state = getState()
+  const panel = document.getElementById('reading-settings')!
+  const preview = document.getElementById('preview')!
+  const scroller = document.getElementById('preview-scroll')!
+  const sample = panel.querySelector<HTMLElement>('.reading-sample')!
+  const limit = panel.querySelector<HTMLElement>('#reading-limit')!
+  const fonts = panel.querySelectorAll<HTMLInputElement>('input[name="reading-font"]')
+  const presets = panel.querySelectorAll<HTMLButtonElement>('[data-width]')
+  const width = panel.querySelector<HTMLInputElement>('#reading-width')!
+  const spacing = panel.querySelector<HTMLInputElement>('#reading-spacing')!
+  const padding = panel.querySelector<HTMLInputElement>('#reading-padding')!
+
+  function apply() {
+    preview.style.setProperty('--reading-max-width', state.readingFit ? 'none' : `${state.readingWidth}px`)
+    preview.style.setProperty('--reading-padding', `${state.readingPadding}px`)
+    for (const target of [preview, sample]) {
+      if (state.readingFont === 'theme') target.style.removeProperty('--reading-font')
+      else target.style.setProperty('--reading-font', state.readingFont === 'serif' ? 'var(--font-serif)' : 'var(--font-ui)')
+      target.style.setProperty('--reading-line-height', String(state.readingLineHeight))
+    }
   }
-  const commit = () => { refresh(); applyReadingSettings(); saveState() }
-  font.field.onchange = () => { state.readingFont = font.field.value as ReadingFont; commit() }
-  mode.field.onchange = () => { state.readingFit = mode.field.value === 'fit'; commit() }
-  spacing.field.oninput = () => { state.readingLineHeight = spacing.field.valueAsNumber; commit() }
-  width.field.oninput = () => { state.readingWidth = width.field.valueAsNumber; commit() }
-  padding.field.oninput = () => { state.readingPadding = padding.field.valueAsNumber; commit() }
-  for (const n of [680, 800, 1000]) {
-    const button = element('button', `${n} px`)
-    button.onclick = () => { state.readingFit = false; state.readingWidth = n; commit() }
-    presetButtons.set(n, button); presets.append(button)
+
+  function showAvailableWidth() {
+    // The configured maximum includes padding. The scrollport excludes the scrollbar.
+    const available = runtime.currentFile && preview.clientWidth ? scroller.clientWidth : 0
+    sample.hidden = available > 0 && !!preview.firstElementChild
+    limit.textContent = state.readingFit ? `再点铺满恢复 ${state.readingWidth} px`
+      : available && available < state.readingWidth ? `当前栏宽 ${available} px` : ''
   }
-  const reset = element('button', '恢复默认', 'reading-reset')
-  reset.onclick = () => { Object.assign(state, readingDefaults); commit() }
-  d.footer.querySelector('button')?.classList.add('reading-done')
-  d.footer.prepend(reset, element('span', '自动保存在本机', 'tool-hint'))
-  refresh()
+
+  function range(field: HTMLInputElement, value: number, description: string) {
+    field.valueAsNumber = value
+    field.setAttribute('aria-valuetext', description)
+    panel.querySelector<HTMLOutputElement>(`output[for="${field.id}"]`)!.value = description
+    const position = (value - Number(field.min)) / (Number(field.max) - Number(field.min))
+    field.style.setProperty('--progress', `${position * 100}%`)
+  }
+
+  function refresh() {
+    for (const font of fonts) font.checked = font.value === state.readingFont
+    const selected = state.readingFit ? 'fit' : String(state.readingWidth)
+    for (const button of presets) button.setAttribute('aria-pressed', String(button.dataset.width === selected))
+    width.disabled = state.readingFit
+    range(width, state.readingWidth, state.readingFit ? '自动' : `${state.readingWidth} px`)
+    range(spacing, state.readingLineHeight, `${state.readingLineHeight.toFixed(1)} 倍`)
+    range(padding, state.readingPadding, `${state.readingPadding} px`)
+    showAvailableWidth()
+  }
+
+  function commit() {
+    reflow(apply)
+    refresh()
+    saveState()
+  }
+
+  for (const font of fonts) font.onchange = () => { state.readingFont = font.value as ReadingFont; commit() }
+  for (const button of presets) {
+    button.onclick = () => {
+      const value = button.dataset.width
+      // Keep the user's exact width while the reading area is filled.
+      state.readingFit = value === 'fit' && !state.readingFit
+      if (value !== 'fit') state.readingWidth = Number(value)
+      commit()
+    }
+  }
+  spacing.oninput = () => { state.readingLineHeight = spacing.valueAsNumber; commit() }
+  width.oninput = () => { state.readingWidth = width.valueAsNumber; commit() }
+  padding.oninput = () => { state.readingPadding = padding.valueAsNumber; commit() }
+  panel.querySelector<HTMLButtonElement>('.reading-reset')!.onclick = () => { Object.assign(state, readingDefaults); commit() }
+
+  const observer = new ResizeObserver(showAvailableWidth)
+  panel.addEventListener('beforetoggle', event => {
+    if (event.newState === 'closed') return observer.disconnect()
+    refresh()
+    for (const font of fonts) font.autofocus = font.checked
+    observer.observe(scroller)
+    observer.observe(preview)
+  })
+  window.addEventListener('inkleaf-document-changed', () => {
+    if (panel.matches(':popover-open')) panel.hidePopover()
+  })
+  apply()
 }

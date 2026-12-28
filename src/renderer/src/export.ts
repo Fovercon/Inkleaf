@@ -16,6 +16,7 @@ const EXPORT_CSS_EXTRA = `
 
 export function chooseDiagramFallback(problem: string): Promise<'cancel' | 'retry' | 'source'> {
   const d = toolDialog('导出图表')
+  d.footer.querySelector('button')!.textContent = '取消导出'
   d.body.append(element('p', problem + ' 可重新渲染，或用源码代替尚未生成的图表。'))
   return new Promise(resolve => {
     d.dialog.addEventListener('close', () => resolve('cancel'), { once: true })

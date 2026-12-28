@@ -61,7 +61,7 @@ export function setupUpdater(beforeInstall: () => Promise<void>): () => void {
   closeButton.setAttribute('aria-label', '关闭更新窗口')
   panel.querySelector('.ink-update-header')!.appendChild(closeButton)
   const actions = panel.querySelector<HTMLElement>('.ink-update-actions')!
-  const dismissButton = button('关闭', 'ink-update-button ink-update-secondary')
+  const dismissButton = button('稍后', 'ink-update-button ink-update-secondary')
   const releaseButton = button('查看版本详情', 'ink-update-button ink-update-link')
   const cancelButton = button('取消下载', 'ink-update-button ink-update-secondary')
   const checkButton = button('检查更新', 'ink-update-button ink-update-primary')
@@ -206,7 +206,10 @@ export function setupUpdater(beforeInstall: () => Promise<void>): () => void {
     installButton.textContent = saving ? '正在保存…' : status === 'installing' ? '正在安装…' : '保存并重启安装'
     cancelButton.hidden = manual || status !== 'downloading'
     cancelButton.textContent = cancelPending ? '正在取消…' : '取消下载'
-    dismissButton.textContent = ['available', 'ready'].includes(status) ? '稍后' : !manual && status === 'downloading' ? '后台下载' : '关闭'
+    const background = !manual && status === 'downloading'
+    dismissButton.hidden = !background && status !== 'available' && status !== 'ready'
+    dismissButton.textContent = background ? '后台下载' : '稍后'
+    actions.hidden = !actions.querySelector('button:not([hidden])')
     closeButton.disabled = locked()
     dismissButton.disabled = locked()
     releaseButton.disabled = locked()
