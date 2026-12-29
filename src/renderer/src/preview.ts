@@ -1,5 +1,6 @@
 import MarkdownIt from 'markdown-it'
 import { writingMarkdown } from './writingMarkdown'
+import { jumpInPreview } from './readingNavigation'
 import taskLists from 'markdown-it-task-lists'
 import katexPlugin from '@vscode/markdown-it-katex'
 import footnotePlugin from 'markdown-it-footnote'
@@ -407,8 +408,14 @@ export function handleLinkClick(scroller: HTMLElement, container: HTMLElement, o
     if (!a) return
     const href = a.getAttribute('href') ?? ''
     if (href.startsWith('#')) {
-      const target = container.querySelector(`#${CSS.escape(href.slice(1))}`)
-      target?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      if (e.defaultPrevented) return
+      // The document fragment belongs to the preview, not the app shell.
+      e.preventDefault()
+      if (href === '#') return jumpInPreview(scroller)
+      let id = href.slice(1)
+      try { id = decodeURIComponent(id) } catch { /* a literal % in an id */ }
+      const target = container.querySelector(`#${CSS.escape(id)}`)
+      if (target) jumpInPreview(scroller, target)
       return
     }
     if (/^https?:/i.test(href)) {

@@ -45,6 +45,9 @@ export function setupFocusHighlight(scroller: HTMLElement, container: HTMLElemen
       }
     }
     if (target === active) return
+    // Keep focus styling local. A :has() on the preview makes unrelated
+    // progress and editor mutations invalidate the entire workspace.
+    container.classList.toggle('has-focus-block', !!target)
     active?.classList.remove('focus-active')
     active = target
     active?.classList.add('focus-active')

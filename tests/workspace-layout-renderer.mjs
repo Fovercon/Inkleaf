@@ -9,7 +9,7 @@ const root=process.cwd(), temp=await mkdtemp(path.join(tmpdir(),'inkleaf-layout-
 try {
  await symlink(path.join(root,'node_modules'),path.join(temp,'node_modules'),'dir')
  const hooks=`\nimport {registerPostProcessor,removePostProcessor} from './pipeline';
- Object.assign(window,{__layout:{sessionIdle:()=>sessionSave,runtime,editor,getState,saveState,applyLayout,openFile,refreshBacklinks,renderPreview,preview,previewScroll,outlineNav,setTheme,toggleFocusMode,registerPostProcessor,removePostProcessor,onPreviewRendered}});`
+ Object.assign(window,{__layout:{setupSync,sessionIdle:()=>sessionSave,runtime,editor,getState,saveState,applyLayout,openFile,refreshBacklinks,renderPreview,preview,previewScroll,outlineNav,setTheme,toggleFocusMode,registerPostProcessor,removePostProcessor,onPreviewRendered}});`
  await build({stdin:{contents:await readFile('src/renderer/src/main.ts','utf8')+hooks,resolveDir:path.join(root,'src/renderer/src'),loader:'ts'},bundle:true,platform:'browser',format:'esm',splitting:true,outdir:temp,entryNames:'renderer',loader:{'.woff2':'file','.woff':'file','.ttf':'file'},logLevel:'silent'})
  await build({entryPoints:{host:'src/main/ipc.ts',preload:'src/preload/index.ts'},bundle:true,platform:'node',format:'cjs',outdir:temp,outExtension:{'.js':'.cjs'},external:['electron','chokidar'],logLevel:'silent'})
  await writeFile(path.join(temp,'index.html'),await readFile('src/renderer/index.html'))
@@ -147,6 +147,7 @@ app.whenReady().then(async()=>{
  ]) await win.webContents.debugger.sendCommand('Input.dispatchMouseEvent',event)
  await until('document.querySelector("#editor-pane").offsetWidth==='+ (editorWidth-32))
  checks.push('the split divider is visible and keeps its full drag target through the pane headers')
+ await require(path.join(process.cwd(),'tests','interaction-checks.cjs'))({run,until,contents:win.webContents,checks})
  await run('__layout.getState().collapsed.outline=true;__layout.getState().collapsed.backlink=false;__layout.applyLayout()')
  assert.ok((await measure()).right>0,'Backlinks-only right rail disappeared')
  await run('__layout.getState().collapsed.outline=false;__layout.getState().widths.outline=999999;__layout.getState().widths.sidebar=999999;__layout.getState().widths.editor=999999;__layout.applyLayout();__layout.saveState()')
@@ -215,7 +216,7 @@ app.whenReady().then(async()=>{
 
  const outlineA=path.join(lib,'outline-a.md'),outlineB=path.join(lib,'outline-b.md')
  const chapterBody='A paragraph of reading material.\n\n'.repeat(24)
- const chapters='# Overview\n\n'+chapterBody+'## Detail\n\n'+chapterBody+'# Last chapter\n\nEnd.'
+ const chapters='# Overview\n\n[TOC]\n\n'+chapterBody+'## Detail\n\n'+chapterBody+'# Last chapter\n\nEnd.'
  await Promise.all([fs.writeFile(outlineA,chapters),fs.writeFile(outlineB,chapters)])
  const openOutlineFile=p=>run('__layout.openFile('+JSON.stringify(p)+')')
  const expectSection=async id=>{
@@ -236,9 +237,38 @@ app.whenReady().then(async()=>{
  assert.ok(await run('document.querySelector("#outline .ol-disc[aria-expanded=true] svg use").getAttribute("href")==="#i-chev"'))
  assert.ok(await run('Number(getComputedStyle(document.querySelector("#outline [data-id=overview]")).fontWeight)>Number(getComputedStyle(document.querySelector("#outline [data-id=detail]")).fontWeight)'))
  assert.equal(await run('getComputedStyle(document.getElementById("back-top")).visibility'), 'hidden')
- await run('__layout.preview.querySelector("#detail").scrollIntoView({block:"start"})')
+ win.webContents.debugger.attach('1.3')
+ const media = value=>win.webContents.debugger.sendCommand('Emulation.setEmulatedMedia',{features:value?[{name:'prefers-reduced-motion', value}]:[]})
+ await media('no-preference')
+ function jumpFromOutline() {
+   const scroller = __layout.previewScroll, target = __layout.preview.querySelector('#detail')
+   const button = document.querySelector('#outline [data-id=detail] .ol-text')
+   button.focus()
+   button.click()
+   const gap = target.getBoundingClientRect().top - scroller.getBoundingClientRect().top
+   const aligned = Math.abs(gap - parseFloat(getComputedStyle(target).scrollMarginTop)) <= 1
+   return {aligned, marked:target.getAnimations().some(a=>a.id==='reading-target'), focused:document.activeElement===button}
+ }
+ const jump = '(' + jumpFromOutline.toString() + ')()'
+ assert.deepEqual(await run(jump), {aligned:true,marked:true,focused:true}, 'A distant outline jump should land in one step and mark the destination without stealing focus')
  await expectSection('detail')
  await until('getComputedStyle(document.getElementById("back-top")).visibility === "visible"')
+ assert.equal(await run('document.getElementById("back-top").click();__layout.previewScroll.scrollTop'),0)
+ assert.ok(await run('!__layout.preview.querySelector("#detail").getAnimations().some(a=>a.id==="reading-target")'))
+ assert.equal(await run('document.querySelector("#preview .document-toc a[href=\\"#detail\\"]").click();location.hash'), '', 'Page links must not scroll the app window or change its URL')
+ await expectSection('detail')
+ // A second command supersedes an in-flight short scroll, including its marker.
+ const nearJump = '__layout.previewScroll.scrollTop-=180;' + jump
+ assert.equal((await run(nearJump)).aligned,false, 'Nearby headings should retain spatial context')
+ await run('document.getElementById("back-top").click()')
+ await expectSection('overview')
+ assert.equal(await run('__layout.previewScroll.scrollTop'),0)
+ await run(jump)
+ await media('reduce')
+ assert.deepEqual(await run(nearJump),{aligned:true,marked:false,focused:true},'Reduced motion skips both short scrolls and the destination fade')
+ await media('')
+ win.webContents.debugger.detach()
+ checks.push('long outline and in-page jumps land immediately, keep keyboard focus and respect reduced motion')
  // Repeat from the top with both panes visible so editor scroll sync is also exercised.
  await run('document.getElementById("btn-toggle-editor").click()')
  await until('!__layout.getState().collapsed.editor && !__layout.getState().collapsed.preview')
@@ -296,6 +326,7 @@ app.whenReady().then(async()=>{
  assert.equal((await pageBox())[0],minimum[0], 'the panel must not narrow the page when previewing full width')
  await click('#reading-settings .reading-reset')
  await click('#reading-settings .settings-close')
+ assert.ok(await run('getComputedStyle(document.getElementById("reading-settings")).pointerEvents==="none"'), 'An exiting popover must release the document immediately')
  assert.deepEqual(await pageBox(),minimum)
  win.setContentSize(1360,880)
  await until('innerWidth===1360')
@@ -624,6 +655,29 @@ app.whenReady().then(async()=>{
  win.webContents.debugger.attach('1.3')
  await win.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled',{enabled:true})
  await until('document.activeElement.matches("#app-settings input[value=inkstone]:checked")')
+ // Pick two papers before Chromium captures the first one. A skipped
+ // transition still invokes its callback, which must not undo the last pick.
+ async function rapidPick(first, last) {
+   const original = document.startViewTransition
+   const pending = []
+   document.startViewTransition = function (change) {
+     const transition = original.call(document, change)
+     pending.push(transition.finished)
+     return transition
+   }
+   try {
+     for (const paper of [first,last]) {
+       const radio = document.querySelector('#app-settings input[value='+paper+']')
+       radio.focus()
+       radio.click()
+     }
+     await Promise.all(pending)
+     return [pending.length, document.body.dataset.theme, document.activeElement.value]
+   } finally { delete document.startViewTransition }
+ }
+ await win.webContents.debugger.sendCommand('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'no-preference'}]})
+ assert.deepEqual(await run('('+rapidPick.toString()+')("xuan","inkstone")'),[1,'inkstone','inkstone'])
+ checks.push('rapid paper changes keep the last selection and keyboard focus even when a snapshot is pending')
  assert.ok(await run('(()=>{const el=document.getElementById("app-settings");return el.scrollHeight<=el.clientHeight && el.scrollWidth<=el.clientWidth})()'), 'Appearance and services must fit at 780 x 540')
  await press('ArrowRight',39)
  await until('__layout.getState().theme==="light" && document.activeElement.matches("input[value=light]:checked")')
@@ -656,9 +710,11 @@ app.whenReady().then(async()=>{
  checks.push('settings follows system, supports native radio arrow keys and returns focus from reading layout and Escape')
  await win.webContents.debugger.sendCommand('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]})
  await click('#btn-settings')
+ assert.deepEqual(await run('('+rapidPick.toString()+')("inkstone","light")'),[0,'light','light'])
+ assert.equal(await run('getComputedStyle(document.getElementById("app-settings")).transitionDuration'),'0s')
  assert.ok(await run('getComputedStyle(document.querySelector("#app-settings")).animationName==="none" && getComputedStyle(document.querySelector("#sidebar")).transitionDuration==="0s"'))
  await click('#app-settings .settings-close')
- checks.push('reduced motion skips popover animations and rail transitions')
+ checks.push('reduced motion skips paper snapshots, popover animations and rail transitions')
 
  await fs.mkdir(path.join(process.cwd(),'verify'),{recursive:true});await fs.writeFile(path.join(process.cwd(),'verify','workspace-layout.png'),(await win.webContents.capturePage()).toPNG())
  await require(path.join(process.cwd(),'tests','appearance-checks.cjs'))({run, click, until, restart, contrast, checks, contents: () => win.webContents})
