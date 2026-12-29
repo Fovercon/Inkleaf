@@ -1,3 +1,4 @@
+import { documentReader, type DocumentReader } from './document-reader'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -73,7 +74,14 @@ export function matchDocuments(files: { path: string; content: string }[], optio
 }
 export class KnowledgeService {
   private previews = new Map<string, BatchPreview & { at: number; epoch: string }>()
-  constructor(private root: () => string | null, private epoch: () => string, private files: () => Promise<string[]>, private history: DocumentHistory, private changed: (file: string) => Promise<void> = async () => {}) {}
+  constructor(
+    private root: () => string | null,
+    private epoch: () => string,
+    private files: () => Promise<string[]>,
+    private history: DocumentHistory,
+    private changed: (file: string) => Promise<void> = async () => {},
+    private reader: DocumentReader = documentReader,
+  ) {}
   async inside(file: string, root = this.root()): Promise<string> {
     if (!root || !/\.(md|markdown|mdx)$/i.test(file)) throw new Error('请选择当前书库中的 Markdown 文件')
     const [r, f] = await Promise.all([fs.realpath(root), fs.realpath(file)])
@@ -85,13 +93,12 @@ export class KnowledgeService {
   private async documents(options: SearchOptions) {
     const root = this.root(); if (!root) throw new Error('请先打开书库')
     const files = await this.files(), result: { path: string; content: string }[] = []
+    const realRoot = await this.reader.realpath(root)
     let bytes = 0
     for (const file of files) {
       if (options.path && !path.relative(root, file).replace(/\\/g, '/').includes(options.path)) continue
-      await this.inside(file, root)
-      const size = (await fs.stat(file)).size
-      if (size > 8_000_000 || (bytes += size) > 64_000_000) throw new Error('搜索范围超过 64 MB 或单篇超过 8 MB，请使用路径过滤缩小范围')
-      const content = await fs.readFile(file, 'utf8')
+      const { raw: content, size } = await this.reader.document({ file, realRoot, remainingBytes: 64_000_000 - bytes })
+      bytes += size
       if (options.tag || options.propertyKey) {
         let properties: ReturnType<typeof readProperties> = []
         try { properties = readProperties(content) } catch { if(options.propertyKey) continue }

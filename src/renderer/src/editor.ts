@@ -193,6 +193,8 @@ export class EditorPane {
   private mutationComp = new Compartment()
   private mutationLocked = false
   private path: string | null = null
+  // While a deleted tab's neighbor loads there is no file to receive edits.
+  private get readOnly() { return this.mutationLocked || !this.path }
   private dirty = false
   private diskContent = ''
   saveConflict: SaveConflict | null = null
@@ -257,8 +259,8 @@ export class EditorPane {
       codeStyle,
       selectionInk,
       this.themeComp.of(dark ? oneDarkTheme : []),
-      this.mutationComp.of(EditorState.readOnly.of(this.mutationLocked)),
-      EditorState.transactionFilter.of(transaction => this.mutationLocked && transaction.docChanged ? [] : transaction),
+      this.mutationComp.of(EditorState.readOnly.of(this.readOnly)),
+      EditorState.transactionFilter.of(transaction => this.readOnly && transaction.docChanged ? [] : transaction),
       autocompletion({ override: [this.wikilinkCompletions] }),
       // list nesting / selection indent (after basicSetup so it takes precedence)
       keymap.of([
@@ -303,7 +305,7 @@ export class EditorPane {
   /** Prevent edits while a file operation waits for the last write and changes its path. */
   setMutationLocked(locked: boolean) {
     this.mutationLocked = locked
-    this.view?.dispatch({ effects: this.mutationComp.reconfigure(EditorState.readOnly.of(locked)) })
+    this.view?.dispatch({ effects: this.mutationComp.reconfigure(EditorState.readOnly.of(this.readOnly)) })
   }
 
   openFile(path: string, content: string, diskContent = content) {
