@@ -62,37 +62,71 @@ export function fitWorkspace(width: number, split: boolean, left: number, right:
   return { left, right, documentWidth: width - left - right }
 }
 
-/** 通用拖宽：按注册信息为面板挂接 resizer */
-export function attachPanelResizers(
-  readWidth: (id: string) => number,
-  writeWidth: (id: string, w: number) => void,
-  onEnd: () => void,
+/** One gesture owns the divider until it commits or is cancelled. */
+export function attachResizer(
+  handle: HTMLElement, target: HTMLElement, { min, max, slot }: Pick<PanelDef, 'min' | 'max' | 'slot'>,
+  { preview, commit }: { preview: (width?: number) => void; commit: (width: number) => void },
 ) {
-  const wired = new Set<HTMLElement>()
-  for (const p of panels.values()) {
-    if (wired.has(p.resizer)) continue // 多面板共享同一 resizer 时只挂一次
-    wired.add(p.resizer)
-    p.resizer.addEventListener('pointerdown', (e) => {
-      e.preventDefault()
-      const startX = e.clientX
-      const target = p.widthTarget ?? p.el
-      const startW = target.getBoundingClientRect().width
-      p.resizer.setPointerCapture(e.pointerId)
-      p.resizer.classList.add('active')
-      const move = (ev: PointerEvent) => {
-        const w = Math.round(Math.min(p.max, Math.max(p.min, startW + (p.slot === 'right' ? -1 : 1) * (ev.clientX - startX))))
-        target.style.width = `${w}px`
-      }
-      const up = () => {
-        p.resizer.releasePointerCapture(e.pointerId)
-        p.resizer.removeEventListener('pointermove', move)
-        p.resizer.removeEventListener('pointerup', up)
-        p.resizer.classList.remove('active')
-        writeWidth(p.id, Math.round(target.getBoundingClientRect().width))
-        onEnd()
-      }
-      p.resizer.addEventListener('pointermove', move)
-      p.resizer.addEventListener('pointerup', up)
-    })
-  }
+  const direction = slot === 'left' ? 1 : -1
+  // Split view can lower the upper bound to reserve room for the preview.
+  const clamp = (width: number) => Math.round(Math.min(Number(handle.getAttribute('aria-valuemax')), Math.max(min, width)))
+  handle.setAttribute('aria-valuemin', String(min))
+  handle.setAttribute('aria-valuemax', String(max))
+  const observer = new ResizeObserver(() => {
+    if (!target.offsetWidth) return
+    handle.setAttribute('aria-valuenow', String(target.offsetWidth))
+    handle.setAttribute('aria-valuetext', target.offsetWidth + ' 像素')
+  })
+  observer.observe(target)
+
+  handle.addEventListener('keydown', e => {
+    if (e.altKey || e.ctrlKey || e.metaKey || handle.classList.contains('active')) return
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
+    e.preventDefault()
+    const step = (e.shiftKey ? 32 : 8) * (e.key === 'ArrowRight' ? 1 : -1)
+    commit(clamp(target.offsetWidth + direction * step))
+  })
+  handle.addEventListener('pointerdown', e => {
+    if (e.button !== 0 || !e.isPrimary || handle.classList.contains('active')) return
+    e.preventDefault()
+    const width = target.offsetWidth
+    const gesture = new AbortController()
+    const options = { signal: gesture.signal }
+    let frame = 0, pending = width, displayed = width
+    handle.setPointerCapture(e.pointerId)
+    handle.classList.add('active')
+    const measure = (x: number) => clamp(width + direction * (x - e.clientX))
+    const finish = (final?: number) => {
+      gesture.abort()
+      cancelAnimationFrame(frame)
+      handle.classList.remove('active')
+      if (handle.hasPointerCapture(e.pointerId)) handle.releasePointerCapture(e.pointerId)
+      // A cancelled drag or a simple click never persists a responsive width.
+      if (final !== undefined && final !== width) commit(final)
+      else if (displayed !== width) preview()
+    }
+    handle.addEventListener('pointermove', ev => {
+      if (ev.pointerId !== e.pointerId) return
+      pending = measure(ev.clientX)
+      if (!frame) frame = requestAnimationFrame(() => {
+        frame = 0
+        if (pending === displayed) return
+        displayed = pending
+        preview(pending === width ? undefined : pending)
+      })
+    }, options)
+    handle.addEventListener('pointerup', ev => {
+      if (ev.pointerId === e.pointerId) finish(measure(ev.clientX))
+    }, options)
+    const cancel = (ev: PointerEvent) => { if (ev.pointerId === e.pointerId) finish() }
+    handle.addEventListener('pointercancel', cancel, options)
+    handle.addEventListener('lostpointercapture', cancel, options)
+    window.addEventListener('blur', () => finish(), options)
+    window.addEventListener('keydown', ev => {
+      if (ev.key !== 'Escape') return
+      ev.preventDefault()
+      ev.stopPropagation()
+      finish()
+    }, { ...options, capture: true })
+  })
 }

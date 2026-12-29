@@ -121,9 +121,6 @@ body[data-style=classic] .theme-swatch { font-family: var(--font-serif); }
   border-radius: 0;
   padding-top: 10px;
 }
-@media (prefers-reduced-motion: no-preference) {
-  .appearance-switch input::before { transition: transform .14s ease; }
-}
 @media (max-height: 680px) {
   #app-settings { padding-block: 10px; }
   #app-settings .settings-header, .appearance-section { margin-bottom: 8px; }
@@ -148,4 +145,21 @@ body[data-style=classic] .theme-swatch { font-family: var(--font-serif); }
   .accent-options { grid-template-columns: 1.4fr repeat(4, 1fr); }
   .accent-options label { grid-template-columns: auto auto; justify-content: center; gap: 8px; min-height: 30px; padding: 0; }
   .accent-swatch { width: 15px; height: 15px; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .appearance-switch input::before {
+    transition: transform var(--motion-enter) var(--motion-ease);
+  }
+  .appearance-switch input { transition: background-color var(--motion-feedback); }
+}
+
+/* The new page is already opaque; fade just the old image over it. */
+::view-transition { pointer-events: none; }
+::view-transition-group(root), ::view-transition-new(root) { animation: none; }
+::view-transition-old(root), ::view-transition-new(root) { mix-blend-mode: normal; }
+::view-transition-old(root) { z-index: 1; animation: paper-out 170ms ease-out both; }
+@keyframes paper-out { to { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-old(root) { animation: none; opacity: 0; }
 }

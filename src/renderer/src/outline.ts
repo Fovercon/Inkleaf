@@ -1,4 +1,5 @@
 import { getState, saveState } from './state'
+import { jumpInPreview } from './readingNavigation'
 
 interface Section {
   heading: HTMLElement
@@ -80,9 +81,7 @@ export class DocumentOutline {
       label.className = 'ol-text'
       label.title = title
       label.textContent = title
-      row.addEventListener('click', () => heading.scrollIntoView({
-        behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth', block: 'start',
-      }))
+      row.addEventListener('click', () => jumpInPreview(this.scroller, heading))
       row.append(disc, label)
       fragment.append(row)
       this.sections.push({ heading, row })

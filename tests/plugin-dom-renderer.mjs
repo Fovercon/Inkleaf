@@ -26,6 +26,7 @@ const dangerousStyles = [
 const renderer = String.raw`
 import katex from 'katex'
 import 'katex/dist/katex.min.css'
+import ${source('../styles/codeBlockTools.css')}
 import { sanitizePluginHtml } from ${source('externalPlugin.ts')}
 import { renderPreview, setTaskToggleHandler } from ${source('preview.ts')}
 import { registerPostProcessor, removePostProcessor, registerCodeBlockProcessor, unregisterCodeBlockProcessor } from ${source('pipeline.ts')}
@@ -178,14 +179,26 @@ window.pluginDomTest = (async () => {
       const status = buttons[1].parentElement.querySelector('[role=status]')
       buttons[1].click(); buttons[1].click()
       assert(writes.length === 1 && writes[0] === 'indented\n', 'Duplicate copy or wrong indented source')
+      await new Promise(resolve => setTimeout(resolve, 400))
+      assert(status.textContent === '复制中…' && buttons[1].getAttribute('aria-busy') === 'true', 'A slow copy should show progress without claiming success')
       await render('~~~\nnext\n~~~', '/two.md')
       settle(); await delay()
       buttons[0].click()
       const next = container.querySelector('.ink-code-tools button')
       assert(writes.length === 1 && !status.textContent && !container.querySelector('[role=status]').textContent, 'Stale copy affected the new document')
+      const tools = next.parentElement
+      const label = tools.querySelector('.ink-code-language')
+      const geometry = () => [label.offsetLeft, next.offsetLeft, tools.offsetHeight].join(',')
+      const initial = geometry()
       navigator.clipboard.writeText = () => Promise.reject(new Error('denied'))
       next.click(); await delay()
       assert(container.querySelector('[role=status]').textContent.includes('手动复制') && !next.hasAttribute('aria-busy'), 'Clipboard failure must leave the code available for manual copying')
+      assert(geometry() === initial && label.offsetWidth > 0, 'Copy feedback displaced the language or button')
+      navigator.clipboard.writeText = () => new Promise(resolve => { settle = resolve })
+      next.click()
+      assert(!tools.querySelector('[role=status]').textContent, 'Retry kept stale clipboard feedback')
+      settle(); await delay()
+      assert(tools.querySelector('[role=status]').textContent === '已复制' && geometry() === initial, 'Retry needs stable, announced feedback')
     } finally {
       delete navigator.clipboard
       unregisterCodeBlockProcessor('chart')
