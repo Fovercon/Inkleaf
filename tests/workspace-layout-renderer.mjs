@@ -325,9 +325,36 @@ app.whenReady().then(async()=>{
  assert.ok((await pageBox())[2] >= 245, 'compact settings must leave room to read')
  assert.equal((await pageBox())[0],minimum[0], 'the panel must not narrow the page when previewing full width')
  await click('#reading-settings .reading-reset')
- await click('#reading-settings .settings-close')
- assert.ok(await run('getComputedStyle(document.getElementById("reading-settings")).pointerEvents==="none"'), 'An exiting popover must release the document immediately')
- assert.deepEqual(await pageBox(),minimum)
+ // Check the same point in the same renderer task. Reduced motion removes
+ // the panel from layout immediately, so pointer-events may still be auto.
+ function closeAndHitTest() {
+   const panel = document.getElementById('reading-settings')
+   const button = panel.querySelector('.settings-close')
+   const r = button.getBoundingClientRect()
+   const hit = () => document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)
+   const before = hit()
+   button.click()
+   const after = hit()
+   const style = getComputedStyle(panel)
+   return {
+     hadTarget: button.contains(before),
+     closed: !panel.matches(':popover-open'),
+     released: !!after && !panel.contains(after),
+     inactive: style.display === 'none' || style.pointerEvents === 'none',
+   }
+ }
+ win.webContents.debugger.attach('1.3')
+ for (const preference of ['no-preference','reduce']) {
+   await media(preference)
+   if (preference === 'reduce') await click('#btn-reading-settings')
+   await until(panelFits)
+   assert.deepEqual(await run('('+closeAndHitTest.toString()+')()'),
+     {hadTarget:true,closed:true,released:true,inactive:true}, 'Dismissal must release the pointer immediately with '+preference)
+   assert.deepEqual(await pageBox(),minimum)
+ }
+ await media('')
+ win.webContents.debugger.detach()
+ checks.push('closing reading settings immediately releases the same hit target with and without motion')
  win.setContentSize(1360,880)
  await until('innerWidth===1360')
  checks.push('reading controls fit above the text at minimum size without changing the available line width')
