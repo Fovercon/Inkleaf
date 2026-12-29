@@ -1,0 +1,26 @@
+/* Keep the title and close target still when autosave toggles the dirty dot. */
+.doc-tab { position: relative; }
+.doc-tab.dirty::before { position: absolute; left: 3px; }
+.doc-tab:not(.active):hover { background-color: var(--hover); }
+.doc-tab .tab-close { width: 22px; height: 22px; }
+.doc-tab .tab-close:active { background: var(--accent-soft); }
+.doc-tab.dragging { opacity: .55; }
+.doc-tab[data-drop]::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  bottom: 3px;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--accent);
+  pointer-events: none;
+}
+.doc-tab[data-drop="before"]::after { left: 0; }
+.doc-tab[data-drop="after"]::after { right: 0; }
+@media (prefers-reduced-motion: no-preference) {
+  .doc-tab, .doc-tab .tab-close {
+    transition-property: color, background-color, border-color;
+    transition-duration: var(--motion-feedback, 120ms);
+    transition-timing-function: var(--motion-ease, ease-out);
+  }
+}

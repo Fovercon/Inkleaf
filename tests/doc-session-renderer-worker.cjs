@@ -334,6 +334,66 @@ app.whenReady().then(async () => {
     await run(window, "document.querySelectorAll('.doc-tab')[1].click()"); await idle(window)
     assert.equal((await snapshot(window)).currentFile,B); assert.equal((await snapshot(window)).undoDepth,1)
   })
+  await scenario('tab-order-preserves-document-and-history', {libraryRoot:ROOT, tabs:[A,B,C], activeIndex:1, lastFile:B}, async (window, context) => {
+    const drag = (from, over, fraction, drop) => run(window, `(() => {
+      const bar = document.getElementById('tabbar'), source = bar.children[${from}], target = bar.children[${over}]
+      const rect = target.getBoundingClientRect(), dataTransfer = new DataTransfer()
+      const fire = (el,type) => el.dispatchEvent(new DragEvent(type,{bubbles:true,cancelable:true,dataTransfer,
+        clientX:rect.x+rect.width*${fraction},clientY:rect.y+10}))
+      fire(source,'dragstart')
+      fire(target,'dragover')
+      const mark = bar.querySelector('[data-drop]')
+      const placement = [Array.from(bar.children).indexOf(mark),mark?.dataset.drop]
+      if (${drop}) fire(target,'drop')
+      fire(source,'dragend')
+      return {placement,clean:!bar.querySelector('[data-drop],.dragging')}
+    })()`)
+    await type(window,' KEEP ORDER')
+    const reads = context.reads.length
+    assert.deepEqual(await drag(1,0,0.2,false),{placement:[0,'before'],clean:true})
+    assert.deepEqual((await snapshot(window)).paths,[A,B,C])
+    assert.deepEqual(await drag(1,2,0.8,true),{placement:[2,'after'],clean:true})
+    await idle(window)
+    const state = await snapshot(window)
+    assert.deepEqual(state.paths,[A,C,B])
+    assert.deepEqual(context.session.tabs,state.paths)
+    assert.equal(context.session.activeIndex,2)
+    assert.equal(state.currentFile,B)
+    assert.equal(context.reads.length,reads)
+    assert.equal(state.undoDepth,1)
+    assert.match(state.content,/KEEP ORDER/)
+    await drag(1,0,0.2,true)
+    await idle(window)
+    assert.deepEqual(context.session.tabs,[C,A,B])
+    assert.equal((await snapshot(window)).activePath,B)
+  })
+  await scenario('tab-focus-stays-on-the-document-during-edits-and-navigation', {libraryRoot:ROOT, tabs:[A,B,C], activeIndex:0, lastFile:A}, async (window, context) => {
+    const key = (key,shiftKey=false) => run(window,`document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:${JSON.stringify(key)},shiftKey:${shiftKey},bubbles:true,cancelable:true}))`)
+    const focused = () => run(window,"Array.from(document.querySelectorAll('.doc-tab')).indexOf(document.activeElement)")
+    const width = await run(window,`(() => {
+      const tab=document.querySelector('.doc-tab')
+      tab.focus()
+      const width=tab.getBoundingClientRect().width
+      window.__docRegression.editor.onDirtyChange(true)
+      return [tab===document.activeElement,width,document.querySelector('.doc-tab').getBoundingClientRect().width]
+    })()`)
+    assert.equal(width[0],true)
+    assert.equal(width[1],width[2])
+    await run(window,'window.__docRegression.editor.onDirtyChange(false)')
+    await key('ArrowRight')
+    assert.equal(await focused(),1)
+    assert.equal((await snapshot(window)).currentFile,A)
+    await key('ArrowRight',true)
+    await idle(window)
+    assert.deepEqual(context.session.tabs,[A,C,B])
+    assert.equal(await focused(),2)
+    await key('Enter'); await idle(window)
+    assert.equal((await snapshot(window)).activePath,B)
+    assert.equal(await focused(),2)
+    await key('Delete'); await idle(window)
+    assert.deepEqual(context.session.tabs,[A,C])
+    assert.equal(await focused(),1)
+  })
   await scenario('restore-home-with-open-tabs', {libraryRoot:ROOT, lastFile:null, tabs:[A,B], activeIndex:1, showHome:true}, async window => {
     const state = await snapshot(window)
     assert.deepEqual(state.paths,[A,B]); assert.equal(state.currentFile,null); assert.equal(state.libraryEmpty,true)
@@ -457,6 +517,28 @@ app.whenReady().then(async () => {
     assert.equal(await open(window, A), false)
     const state = await snapshot(window)
     assert.deepEqual(state.paths, [B]); assert.equal(state.editorPath, B); assert.equal(context.files.has(A), false)
+  })
+  await scenario('slow-save-feedback-follows-the-latest-write', { libraryRoot: ROOT, lastFile: A }, async (window, context) => {
+    const status = () => run(window, "document.querySelector('#save-state').textContent")
+    const width = () => run(window, "document.querySelector('#save-state').offsetWidth")
+    const savedWidth = await width()
+    await type(window, ' FIRST')
+    assert.match(await status(), /未保存/)
+    assert.equal(await width(), savedWidth)
+    let release
+    context.pauseWrite = new Promise(resolve => { release = resolve })
+    const save = run(window, 'window.__docRegression.editor.saveNow()')
+    await until(async () => await status() === '保存中…', 'slow write feedback', 3000)
+    assert.equal(await width(), savedWidth)
+    await type(window, ' FINAL')
+    let final
+    context.pauseWrite = new Promise(resolve => { final = resolve })
+    release()
+    await until(() => context.attempts.length === 2)
+    assert.equal(await status(), '保存中…', 'first write must not announce the later edit as saved')
+    final(); await save
+    assert.equal(await status(), '已保存')
+    assert.match(context.files.get(A), /FIRST FINAL/)
   })
   await scenario('save-failure-blocks-switch-close-library-and-mutation', { libraryRoot: ROOT, lastFile: A }, async (window, context) => {
     await type(window, ' UNSAVED CONTENT'); context.failWrites = true

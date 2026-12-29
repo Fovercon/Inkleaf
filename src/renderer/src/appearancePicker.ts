@@ -1,7 +1,7 @@
 import '../styles/appearancePicker.css'
 import { accents, isDarkTheme, themes, type ResolvedTheme } from '../../shared/themes'
 import { getState, saveState } from './state'
-import { applyTheme, currentTheme, onThemeChange, setTheme } from './theme'
+import { applyTheme, currentAppearance, currentTheme, onThemeChange, setTheme } from './theme'
 
 /** Keep the same controls mounted so switching modes never drops keyboard focus. */
 export function setupAppearancePicker(panel: HTMLElement, reflow: (change: () => void) => void) {
@@ -12,9 +12,9 @@ export function setupAppearancePicker(panel: HTMLElement, reflow: (change: () =>
   const active = panel.querySelector<HTMLElement>('#active-paper')!
   const accentOptions = panel.querySelector<HTMLElement>('.accent-options')!
 
-  const commit = () => {
+  const commit = (blend = false) => {
     saveState()
-    applyTheme()
+    applyTheme(blend)
   }
   for (const style of styles) {
     style.onchange = () => {
@@ -23,7 +23,7 @@ export function setupAppearancePicker(panel: HTMLElement, reflow: (change: () =>
     }
   }
   texture.onchange = () => { state.paperTexture = texture.checked; commit() }
-  follow.onchange = () => setTheme(follow.checked ? 'auto' : currentTheme())
+  follow.onchange = () => setTheme(follow.checked ? 'auto' : currentAppearance().theme)
 
   function radio(parent: HTMLElement, id: string, label: string, className: string) {
     const option = document.createElement('label')
@@ -47,10 +47,12 @@ export function setupAppearancePicker(panel: HTMLElement, reflow: (change: () =>
     swatch.dataset.sampleTheme = id
     swatch.textContent = '文'
     input.onchange = () => {
-      if (state.theme !== 'auto') return setTheme(id)
+      // Animate direct selection only; restoring preferences stays synchronous.
+      const blend = document.activeElement === input
+      if (state.theme !== 'auto') return setTheme(id, blend)
       if (night) state.nightTheme = id
       else state.dayTheme = id
-      commit()
+      commit(blend)
     }
     papers.push({ id, input, name: label, night })
   }
@@ -89,6 +91,8 @@ export function setupAppearancePicker(panel: HTMLElement, reflow: (change: () =>
   onThemeChange(sync)
   panel.addEventListener('beforetoggle', event => {
     if (event.newState !== 'open') return
-    for (const { id, input } of papers) input.autofocus = id === currentTheme()
+    // The latest radio selection can precede the next composited frame.
+    const selected = currentAppearance().theme
+    for (const { id, input } of papers) input.autofocus = id === selected
   })
 }

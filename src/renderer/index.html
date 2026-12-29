@@ -200,7 +200,7 @@
     <div id="recent-list" role="group" aria-labelledby="tab-recent"></div>
     <div id="tag-list"></div>
   </aside>
-  <div class="resizer" id="resizer-sidebar"></div>
+  <div class="resizer" id="resizer-sidebar" role="separator" aria-orientation="vertical" aria-controls="sidebar" aria-label="书库宽度" tabindex="0"></div>
   <div id="doc-wrap">
     <section id="library-empty" aria-label="选择文档">
       <div class="library-empty-card">
@@ -236,7 +236,7 @@
     </div>
     <div id="doc-body">
       <section id="editor-pane" aria-label="Markdown 编辑器"><div class="pane-heading"><span>编辑</span><small>MARKDOWN</small></div><div id="editor-host"></div></section>
-      <div class="resizer" id="resizer-editor"></div>
+      <div class="resizer" id="resizer-editor" role="separator" aria-orientation="vertical" aria-controls="editor-pane" aria-label="编辑区宽度" tabindex="0"></div>
   <section id="preview-pane" aria-label="阅读预览">
     <div class="pane-heading"><span>阅读</span><nav id="breadcrumb" aria-label="文档所在目录"></nav><button id="btn-ai-reader" title="AI 问询：解释选文或打开侧栏引用全文" aria-label="AI 问询" class="tb"><svg class="icon"><use href="#i-chat"/></svg>问询</button></div>
     <div id="preview-scroll"><div id="preview" class="md-preview"></div></div>
@@ -244,7 +244,7 @@
   </section>
     </div>
   </div>
-  <div class="resizer" id="resizer-outline"></div>
+  <div class="resizer" id="resizer-outline" role="separator" aria-orientation="vertical" aria-controls="right-panes" aria-label="右栏宽度" tabindex="0"></div>
   <div id="right-panes">
   <button id="right-rail-collapse" class="rail-toggle" aria-label="收起右栏" title="收起整个右栏" aria-controls="right-panes"><svg class="icon" aria-hidden="true"><use href="#i-right"/></svg></button>
   <aside id="outline-pane" aria-label="文档大纲">

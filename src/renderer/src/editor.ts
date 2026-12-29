@@ -206,6 +206,7 @@ export class EditorPane {
   onDocChanged: (() => void) | null = null
   onStatsChange: ((count: string, position?: string) => void) | null = null
   onSaveError: ((error: unknown) => void) | null = null
+  onSlowSave: (() => void) | null = null
 
   /** 文档名缓存供给（[[ 补全用），由总装注入 */
   docNamesProvider: (() => Promise<{ name: string; path: string }[]>) | null = null
@@ -567,11 +568,21 @@ export class EditorPane {
         }
       }
     }
+    // Avoid flashing a busy label on a fast local save. One indicator spans
+    // the entire flush, including edits made while the first write is pending.
+    const target = this.path
+    const progress = window.setTimeout(() => {
+      if (this.path === target && this.dirty) this.onSlowSave?.()
+    }, 300)
     this.saving = flush().catch(error => {
+      if (this.path !== target) throw error
       if (error instanceof SaveConflict && error.path === this.path) this.pauseForConflict(error)
       else this.onSaveError?.(error)
       throw error
-    }).finally(() => { this.saving = null })
+    }).finally(() => {
+      clearTimeout(progress)
+      this.saving = null
+    })
     return this.saving
   }
 

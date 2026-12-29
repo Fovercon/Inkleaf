@@ -96,6 +96,16 @@ export class TabManager {
     return i >= 0 && i < this.tabs.length ? this.tabs[i] : null
   }
 
+  /** Move the existing buffer without opening a file or changing the active document. */
+  move(from: number, to: number): void {
+    const active = this.get()
+    if (!active || from === to || !this.get(from) || !this.get(to)) return
+    const [session] = this.tabs.splice(from, 1)
+    this.tabs.splice(to, 0, session)
+    this.active = this.tabs.indexOf(active)
+    this.onTabsChanged?.()
+  }
+
   /** 关闭指定 tab；返回应激活的 tab（可能为 null = 全部关闭） */
   close(i = this.active): DocSession | null {
     if (i < 0 || i >= this.tabs.length) return null

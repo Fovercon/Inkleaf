@@ -1,5 +1,29 @@
 import { EditorPane } from './editor'
 
+// Markdown blocks follow document order. Read live positions (images and
+// fonts can reflow) but only probe the blocks around the visible boundary.
+// A folded section has no box and must never count as the top of the page.
+function lineAtEdge(scroller: HTMLElement) {
+  const threshold = scroller.getBoundingClientRect().top + 24
+  const blocks = scroller.querySelectorAll<HTMLElement>('[data-source-line]')
+  let lo = 0, hi = blocks.length, line = 1
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1
+    let i = mid, top = Infinity
+    for (; i < hi; i++) {
+      const rect = blocks[i].getBoundingClientRect()
+      if (rect.width || rect.height) { top = rect.top; break }
+    }
+    if (top > threshold) {
+      hi = mid
+    } else {
+      line = Number(blocks[i].dataset.sourceLine) || line
+      lo = i + 1
+    }
+  }
+  return line
+}
+
 /**
  * Bidirectional scroll sync between the CodeMirror editor and the rendered preview,
  * mapped through the `data-source-line` attributes injected during markdown rendering.
@@ -42,13 +66,7 @@ export function setupSync(editor: EditorPane, previewScroller: HTMLElement, isEn
       editor.scrollToLine(1)
       return
     }
-    const threshold = previewScroller.getBoundingClientRect().top + 24
-    let line = 1
-    previewScroller.querySelectorAll<HTMLElement>('[data-source-line]').forEach((el) => {
-      if (el.getBoundingClientRect().top <= threshold) {
-        line = Math.max(line, Number(el.dataset.sourceLine))
-      }
-    })
+    const line = lineAtEdge(previewScroller)
     if (line > 1) editor.scrollToLine(line)
   }
 

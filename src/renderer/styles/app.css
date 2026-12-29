@@ -1,3 +1,17 @@
+/* Input feedback stays fast in either style. Larger surfaces can settle
+   a little more slowly on the classic paper. */
+:root {
+  --motion-press: 65ms;
+  --motion-feedback: 120ms;
+  --motion-enter: 150ms;
+  --motion-exit: 105ms;
+  --motion-ease: cubic-bezier(.2, .75, .25, 1);
+}
+body[data-style='classic'] {
+  --motion-enter: 185ms;
+  --motion-exit: 130ms;
+}
+
 /* ---------- theme variables ---------- */
 /* Resolve the selected accent on each swatch's own light or dark paper.
    Mix against an opaque background so a selected row stays legible on either rail. */
@@ -281,7 +295,8 @@ body:not([data-platform='darwin']) #titlebar {
   align-items: center;
   justify-content: center;
   color: var(--text-dim);
-  transition: background .14s ease, color .14s ease;
+  transition: background-color var(--motion-feedback), color var(--motion-feedback);
+  transition-timing-function: var(--motion-ease);
 }
 .tb:hover { background: var(--hover); color: var(--text); }
 .tb:active { background: var(--accent-soft); }
@@ -345,6 +360,22 @@ body:not([data-platform='darwin']) #titlebar {
   font-weight: 500;
   color: var(--control-accent-ink);
 }
+#save-state:not(:empty, .failed) {
+  min-inline-size: 4.75em;
+  text-align: end;
+  white-space: nowrap;
+}
+#save-state:not(:empty, .dirty, .failed)::before,
+#preview .ink-code-tools[data-copy-state='success'] [role='status']::before {
+  content: '';
+  display: inline-block;
+  width: 5px;
+  height: 9px;
+  margin-inline-end: 6px;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg);
+}
 #save-state.dirty { color: var(--warning-text); font-weight: 600; }
 #save-state.failed { color: var(--error-text); font-weight: 650; }
 #save-retry { color: var(--error-text); text-decoration: underline; text-underline-offset: 3px; font-size: 12px; padding: 3px; }
@@ -357,7 +388,7 @@ body:not([data-platform='darwin']) #titlebar {
 }
 
 #cursor-position { color: var(--text-dim); }
-body:has(#editor-pane.pane-collapsed) #cursor-position, #save-state.failed ~ #editor-stats #cursor-position { display: none; }
+#cursor-position[hidden], #save-state.failed ~ #editor-stats #cursor-position { display: none; }
 
 /* ---------- workspace layout ---------- */
 #workspace {
@@ -385,7 +416,10 @@ body:has(#editor-pane.pane-collapsed) #cursor-position, #save-state.failed ~ #ed
   #sidebar { --rail-offset: -18px; left: 0; }
   #right-panes { --rail-offset: 18px; right: 0; }
   #sidebar, #right-panes {
-    transition: translate .16s ease-out, opacity .16s ease-out, display .16s allow-discrete;
+    transition-property: translate, opacity, display;
+    transition-duration: var(--motion-enter);
+    transition-timing-function: var(--motion-ease);
+    transition-behavior: allow-discrete;
   }
   @starting-style {
     :is(#sidebar, #right-panes):not(.pane-collapsed) { opacity: 0; translate: var(--rail-offset) 0; }
@@ -397,8 +431,9 @@ body:has(#editor-pane.pane-collapsed) #cursor-position, #save-state.failed ~ #ed
     pointer-events: none;
     opacity: 0;
     translate: var(--rail-offset) 0;
+    transition-duration: var(--motion-exit);
   }
-  #right-panes.pane-collapsed > aside { transition: display .16s allow-discrete; }
+  #right-panes.pane-collapsed > aside { transition: display var(--motion-exit) allow-discrete; }
 }
 
 .pane-header {
@@ -849,23 +884,28 @@ body:has(#editor-pane.pane-collapsed) #cursor-position, #save-state.failed ~ #ed
 /* resizers */
 .resizer {
   flex: none;
-  width: 5px;
-  margin: 0 -2.5px;
+  width: 8px;
+  margin: 0 -4px;
+  touch-action: none;
   z-index: 5;
   cursor: col-resize;
   background: transparent;
-  transition: background 0.15s;
+  transition: background-color var(--motion-feedback);
 }
-.resizer:hover, .resizer.active { background: var(--accent-soft); }
-#resizer-editor::before {
+.resizer:is(:hover, .active, :focus-visible) { background: var(--accent-soft); }
+.resizer:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
+.resizer::before {
   content: '';
   display: block;
   width: 1px;
   height: 100%;
   margin: auto;
-  background: var(--border-strong);
+  background: transparent;
 }
-#resizer-editor:is(:hover, .active)::before { background: var(--accent); }
+#resizer-editor::before { background: var(--border-strong); }
+.resizer:is(:hover, .active, :focus-visible)::before { background: var(--accent); }
+.resizer.active::before { width: 2px; }
+.resizer.active { transition: none; }
 
 /* empty state */
 #empty-state {
@@ -922,7 +962,7 @@ button.is-loading .icon { display: none; }
   background: var(--bg);
 }
 #library-empty.visible { display: flex; position: static; order: 1; flex: 1; min-height: 0; }
-#doc-wrap:has(#library-empty.visible) #doc-body,
+#library-empty.visible ~ #doc-body,
 #document-bar:has(#sidebar-expand[hidden] + #tabbar:empty) { display: none; }
 .empty-card, .library-empty-card {
   width: min(100%, 768px);
@@ -1291,9 +1331,9 @@ body:not(.immersive) :is(#editor-pane, #preview-pane).scrolled > .pane-heading {
 #reading-progress span { color: var(--control-accent-ink); font-weight: 550; }
 .status-shortcut { display: flex; gap: 8px; align-items: center; padding-left: 16px; border-left: 1px solid var(--border-strong); }
 kbd { font-family: inherit; font-size: 12px; font-weight: 500; }
-body:has(#empty-state.visible) #titlebar { border-color: transparent; background: var(--bg); }
-body:has(#empty-state.visible) .app-brand { border-right: none; }
-body:has(#empty-state.visible) #statusbar { display: none; }
+body.welcome #titlebar { border-color: transparent; background: var(--bg); }
+body.welcome .app-brand { border-right: none; }
+body.welcome #statusbar { display: none; }
 @media (max-width: 1040px) {
   #sidebar { --sidebar-inset: 10px; }
   .app-brand { padding-right: 14px; }
@@ -1317,17 +1357,55 @@ body:has(#empty-state.visible) #statusbar { display: none; }
   from { opacity: 0; translate: 16px 0; }
 }
 @media (prefers-reduced-motion: no-preference) {
-  :is(#layout-menu, #file-menu, .settings-popover):popover-open, .knowledge-dialog[open], .palette,
-  .pc-dialog, .selection-actions, .translation-popover { animation: surface-in .16s ease-out; }
-  .ai-chat-panel { animation: drawer-in .16s ease-out; }
+  /* Keep the hit targets stationary. Only the glyph moves under the finger. */
+  :is(.tb, .rail-toggle, .settings-close, #library-file-menu) > .icon {
+    transition: translate var(--motion-feedback) var(--motion-ease);
+  }
+  :is(.tb, .rail-toggle, .settings-close, #library-file-menu):enabled:active > .icon {
+    translate: 0 1px;
+    transition-duration: var(--motion-press);
+  }
+  :is(.tb, .rail-toggle, .settings-close, #library-file-menu):enabled:active {
+    transition-duration: var(--motion-press);
+  }
+  :is(#file-menu, #layout-menu) button, .settings-close, .reading-reset {
+    transition: background-color var(--motion-feedback) var(--motion-ease);
+  }
+  /* Native light-dismiss and focus return are immediate. While fading out
+     the popover is paint only, never a target for the next click. */
+  :is(#layout-menu, #file-menu, .settings-popover) {
+    opacity: 0;
+    translate: 0 -4px;
+    pointer-events: none;
+    transition-property: opacity, translate, display, overlay;
+    transition-duration: var(--motion-exit);
+    transition-behavior: allow-discrete;
+    transition-timing-function: ease-in;
+  }
+  :is(#layout-menu, #file-menu, .settings-popover):popover-open {
+    opacity: 1;
+    translate: none;
+    pointer-events: auto;
+    transition-duration: var(--motion-enter);
+    transition-timing-function: var(--motion-ease);
+  }
+  @starting-style {
+    :is(#layout-menu, #file-menu, .settings-popover):popover-open {
+      opacity: 0;
+      translate: 0 -4px;
+    }
+  }
+  .knowledge-dialog[open], .palette,
+  .pc-dialog, .selection-actions, .translation-popover { animation: surface-in var(--motion-enter) var(--motion-ease); }
+  .ai-chat-panel { animation: drawer-in var(--motion-enter) var(--motion-ease); }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
 }
 
 /* ---------- focus & typewriter modes ---------- */
-body.focus-mode #preview:has(> .focus-active) > * { opacity: 0.32; transition: opacity 0.25s ease; }
-body.focus-mode #preview:has(> .focus-active) > .focus-active { opacity: 1; }
+body.focus-mode #preview.has-focus-block > * { opacity: 0.32; transition: opacity 0.25s ease; }
+body.focus-mode #preview.has-focus-block > .focus-active { opacity: 1; }
 body.focus-mode .cm-scroller .cm-line { opacity: 0.45; transition: opacity 0.2s ease; }
 body.focus-mode .cm-scroller .cm-activeLine { opacity: 1; }
 /* In split mode a long editor animation would scroll the preview back after sync. */
@@ -1354,7 +1432,7 @@ body.typewriter-mode #editor-pane.fill .cm-scroller { scroll-behavior: smooth; }
 #right-panes .pane-heading { padding-inline: 16px 42px; }
 #right-rail-collapse { position: absolute; right: 8px; top: 3px; }
 /* Home has no document rail. Free its space immediately, even mid-transition. */
-#workspace:has(#library-empty.visible) :is(#right-panes, #resizer-outline, #right-rail-expand) {
+#workspace.library-home :is(#right-panes, #resizer-outline, #right-rail-expand) {
   display: none;
   transition: none;
 }
