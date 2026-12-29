@@ -6,7 +6,8 @@ import os from 'node:os'
 import { DocumentIndex, parseFrontmatter } from '../src/main/document-index'
 
 async function fixture(t: TestContext) {
-  const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'inkleaf-index-regression-'))
+  // The document reader opens the validated, canonical path (macOS /var is a symlink).
+  const temporary = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'inkleaf-index-regression-')))
   const root = path.join(temporary, 'book'), cache = path.join(temporary, 'profile', 'index.json')
   await fs.mkdir(root)
   const index = new DocumentIndex(cache)

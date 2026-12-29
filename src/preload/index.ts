@@ -40,7 +40,7 @@ const api = {
     ipcRenderer.invoke(CH.dialogSaveNewFile, dir, defaultName, mode),
   openLibrary: (root: string): Promise<TreeNode[] | null> =>
     ipcRenderer.invoke(CH.libOpen, root),
-  readTree: (): Promise<TreeNode[]> => ipcRenderer.invoke(CH.libTree),
+  readTree: (): Promise<TreeNode[] | null> => ipcRenderer.invoke(CH.libTree),
   listFiles: (): Promise<string[]> => ipcRenderer.invoke(CH.libListFiles),
   searchText: (query: string, isRegex?: boolean): Promise<TextHit[]> =>
     ipcRenderer.invoke(CH.searchText, query, isRegex),
