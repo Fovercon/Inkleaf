@@ -283,8 +283,9 @@ app.whenReady().then(async()=>{
  await switchLayout('reading')
  await railsSettled()
  win.setContentSize(780,540)
- await until('innerWidth===780 && innerHeight===540')
- await railsSettled()
+ // innerWidth can change before the resize handler runs. Measure only
+ // after the reading layout has actually hidden its right rail.
+ await until('innerWidth===780 && innerHeight===540 && document.getElementById("right-panes").offsetWidth===0')
  const pageBox = () => run('(()=>{const r=__layout.previewScroll.getBoundingClientRect();return [r.width,r.top,r.height]})()')
  const minimum = await pageBox()
  await click('#btn-reading-settings')
