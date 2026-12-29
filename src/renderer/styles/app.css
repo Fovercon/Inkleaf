@@ -506,6 +506,12 @@ body:has(#editor-pane.pane-collapsed) #cursor-position, #save-state.failed ~ #ed
   padding: 0 var(--sidebar-inset) 20px;
 }
 #recent-list.visible { display: flex; }
+.recent-day {
+  margin: 9px 10px 1px;
+  color: var(--text-dim);
+  font: 500 12px/18px var(--font-ui);
+}
+.recent-day:first-child { margin-top: 0; }
 @media (prefers-reduced-motion: no-preference) {
   #recent-list.visible { animation: surface-in .14s ease-out; }
   .stab, .recent-item { transition: background-color .12s, box-shadow .12s; }
