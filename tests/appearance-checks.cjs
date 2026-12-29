@@ -13,6 +13,12 @@ function combinations() {
   }
   const rows = []
   const heading = $('#preview h1')
+  const sample = document.createElement('p')
+  sample.innerHTML = '<mark><a href="#a">Link</a> <a class="internal-link">Wiki</a> <a class="internal-link broken">Missing</a></mark> <a href="#b"><mark>Title</mark></a>'
+  $('#preview').append(sample)
+  const card = document.createElement('div')
+  card.className = 'wikilink-card'
+  document.body.append(card)
   for (const style of all('.style-options input')) {
     style.click()
     for (const paper of all('.theme-options input')) {
@@ -37,6 +43,10 @@ function combinations() {
         }
         check('button', ink('on-accent'), ink('accent'))
         check('link', getComputedStyle($('#preview a')).color, ink('bg'))
+        const mark = getComputedStyle(sample.querySelector('mark')).backgroundColor
+        for (const selector of ['mark a[href]', '.internal-link', '.broken', 'a mark']) {
+          check(selector, getComputedStyle(sample.querySelector(selector)).color, mark)
+        }
         rows.push({
           id: [style.value, paper.value, accent.value],
           live: [document.body.dataset.style, document.body.dataset.theme, document.body.dataset.accent],
@@ -46,11 +56,14 @@ function combinations() {
           home: getComputedStyle($('.home-heading h2')).fontFamily,
           rule: getComputedStyle(heading).borderBottomStyle,
           radius: getComputedStyle($('#preview pre')).borderRadius,
+          cardRadius: getComputedStyle(card).borderRadius,
           pairs,
         })
       }
     }
   }
+  sample.remove()
+  card.remove()
   return { rows, retained: heading === $('#preview h1') }
 }
 
@@ -140,7 +153,7 @@ module.exports = async ({ run, click, until, restart, contrast, checks, contents
   const { rows, retained } = await run('(' + combinations.toString() + ')()')
   assert.ok(retained, 'Picking colors must not rebuild plain Markdown')
   assert.equal(new Set(rows.map(row => row.id.join('/'))).size, 80)
-  for (const { id, live, pairs, rule, radius, home, swatches } of rows) {
+  for (const { id, live, pairs, rule, radius, cardRadius, home, swatches } of rows) {
     assert.deepEqual(live, id)
     assert.match(home, id[0] === 'classic' ? /,\s*serif$/ : /sans-serif$/)
     for (const [paper, color] of swatches) {
@@ -149,11 +162,15 @@ module.exports = async ({ run, click, until, restart, contrast, checks, contents
     }
     assert.equal(rule, id[0] === 'classic' ? 'double' : 'solid')
     assert.equal(radius, id[0] === 'classic' ? '4px' : '8px')
+    assert.equal(cardRadius, id[0] === 'classic' ? '5px' : '10px')
+    assert.deepEqual(pairs.link[0], pairs['accent/bg'][0], 'ordinary links keep the selected accent')
+    assert.notDeepEqual(pairs['.internal-link'][0], pairs['.broken'][0], 'broken links retain their muted ink')
     for (const [name, pair] of Object.entries(pairs)) {
       assert.ok(contrast(pair) >= 4.5, id.join('/') + ' ' + name + ' contrast ' + contrast(pair))
     }
   }
   checks.push('all 80 style, paper and accent combinations keep readable text, buttons, links and code colors')
+  checks.push('highlighted links keep readable ink and wiki preview cards follow the reading style')
   checks.push('all 640 swatch previews match the applied accent on that paper, including opposite brightness')
 
   await media('light')

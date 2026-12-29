@@ -205,35 +205,72 @@ app.whenReady().then(async () => {
     await until(`!!document.querySelector('#library-empty.visible .home-recent-item')`)
   }
   const recent = await run('__knowledge.getState().recent')
+  const recentDates = await run(`JSON.parse(localStorage.getItem('mdr.ui.v1')).recentOpenedAt`)
+  assert.ok(recent.every(path => Number.isFinite(recentDates?.[path])), 'successful visits persist their opening time')
   const longTitle = '春日 <早晨> 与一份很长很长的出行计划'
   const samples = [
     path.join(root, '随笔', longTitle, longTitle + '.MD'),
     path.join(secondRoot, '随笔', longTitle + '.md'),
     path.join(root, '随笔', '短笺.md'), path.join(root, '随笔', '短笺', '短笺.md'),
   ]
-  await run(`__knowledge.getState().recent.push(...${JSON.stringify(samples)}); document.querySelector('#tab-recent').click()`)
+  const recentDays = () => run(`[...document.querySelectorAll('#recent-list .recent-day')].map(el => el.textContent)`)
+  await run(`(() => {
+    const state = __knowledge.getState(), tab = document.querySelector('#tab-recent')
+    state.recent = ${JSON.stringify(samples)}
+    state.recentOpenedAt = {}
+    tab.click()
+  })()`)
+  assert.deepEqual(await recentDays(), [], 'legacy history has no invented dates')
+  await run(`(() => {
+    const s = __knowledge.getState()
+    const today = new Date(); today.setHours(0, 0, 0, 0)
+    const yesterday = new Date(today); yesterday.setDate(today.getDate() - 1)
+    s.recentOpenedAt = {
+      [s.recent[0]]: +today, [s.recent[1]]: +today - 1, [s.recent[2]]: +yesterday - 1,
+    }
+    document.querySelector('#tab-recent').click()
+  })()`)
+  assert.deepEqual(await recentDays(), ['今天', '昨天', '更早', '未记录日期'])
+  const moved = path.join(root, '日记', longTitle, longTitle + '.MD')
+  await run(`document.querySelector('#recent-list button').focus()
+    __knowledge.getState().recent.push(${JSON.stringify(moved)})
+    __knowledge.tree.onRenamed({ oldPath: ${JSON.stringify(path.join(root,'随笔'))}, newPath: ${JSON.stringify(path.join(root,'日记'))}, isDir: true })`)
+  assert.ok(await run(`(() => {
+    const s = JSON.parse(localStorage.getItem('mdr.ui.v1'))
+    return s.recent.length === 4 && s.recent[0] === ${JSON.stringify(moved)} && s.recentOpenedAt[s.recent[0]]
+      && document.activeElement === document.querySelector('#recent-list button')
+      && !s.recentOpenedAt[${JSON.stringify(samples[0])}]
+  })()`))
+  await run(`__knowledge.tree.onDeleted(${JSON.stringify(path.join(root,'日记'))})`)
+  assert.deepEqual(await run('Object.keys(__knowledge.getState().recentOpenedAt)'), [samples[1]])
+  assert.deepEqual(await recentDays(), [], 'omit a lone day label')
+  check('recent groups use local calendar boundaries, keep undated history and migrate times with folders')
+  await run(`__knowledge.getState().recent = ${JSON.stringify([...recent, ...samples])}
+    __knowledge.getState().recentOpenedAt = ${JSON.stringify(recentDates)}
+    document.querySelector('#tab-recent').click()`)
   assert.deepEqual(await run(`[...document.querySelectorAll('#recent-list .ri-dir')].slice(-4).map(el=>el.textContent)`),
     ['随笔', 'second-library/随笔', '随笔', '随笔/短笺'])
   assert.deepEqual(await run(`[...document.querySelectorAll('#recent-list .ri-name')].slice(-4).map(el=>el.textContent)`),
     [longTitle, longTitle, '短笺', '短笺'])
   assert.ok(await run(`(() => {
     const list = document.querySelector('#recent-list'), row = list.querySelector('button[aria-current=page]')
-    return row === list.firstElementChild && row.querySelector('.ri-name').textContent === 'Other'
+    return row === list.querySelector('button') && row.querySelector('.ri-name').textContent === 'Other'
       && row.querySelector('svg').getBoundingClientRect().width === 14
       && row.getBoundingClientRect().left === document.querySelector('.sidebar-tabs').getBoundingClientRect().left
       && list.scrollWidth <= list.clientWidth && !list.innerHTML.includes(${JSON.stringify(temporary)})
       && !document.querySelector('#library-title').innerHTML.includes(${JSON.stringify(temporary)})
   })()`))
   await run(`__knowledge.getState().recent = ${JSON.stringify(recent)}
+    __knowledge.getState().recentOpenedAt[${JSON.stringify(file)}] = new Date().setHours(0,0,0,0) - 1
     document.querySelector('#tab-recent').click()`)
   const focusRecent = name => run(`[...document.querySelectorAll('#recent-list button')].find(button =>
     button.querySelector('.ri-name').textContent === ${JSON.stringify(name)}).focus()`)
   await focusRecent('Note')
   enter()
-  await until(`__knowledge.runtime.currentFile === ${JSON.stringify(file)} && document.activeElement.matches('#recent-list button:first-child[aria-current=page]')`)
+  await until(`__knowledge.runtime.currentFile === ${JSON.stringify(file)} && document.activeElement.matches('#recent-list button:first-of-type[aria-current=page]')`)
   await focusRecent('Second')
   enter()
-  await until(`__knowledge.runtime.currentFile === ${JSON.stringify(secondFile)} && document.activeElement.matches('#recent-list.visible button:first-child[aria-current=page]')`)
+  await until(`__knowledge.runtime.currentFile === ${JSON.stringify(secondFile)} && document.activeElement.matches('#recent-list.visible button:first-of-type[aria-current=page]')`)
   await run(`__knowledge.openFile(${JSON.stringify(other)}, {fromRecent:true})`)
   assert.deepEqual(await run(`[...document.querySelectorAll('#recent-list [aria-current] .ri-name')].map(el => el.textContent)`), ['Other'])
   await home()
@@ -299,6 +336,7 @@ app.whenReady().then(async () => {
   assert.equal(await run('__knowledge.editor.currentPath'), null)
   assert.deepEqual(await run('__knowledge.tabs.paths()'), [secondFile])
   assert.deepEqual(await run('__knowledge.getState().recent'), priorRecent.filter(p => p !== nestedFile))
+  assert.equal(await run(`__knowledge.getState().recentOpenedAt[${JSON.stringify(nestedFile)}]`), undefined)
   assert.ok(await run(`document.querySelector('#library-empty.visible') && !document.querySelector('#home-recent').textContent.includes('春日')`))
   assert.equal(await run('window.mdr.getSession().then(session=>session.showHome)'), true)
   await run(`__knowledge.openLibrary(${JSON.stringify(root)})`)

@@ -1,3 +1,4 @@
+import { recentHistory } from './recentDocuments'
 import { accents, isDarkTheme, isThemePreference, type Accent, type ReadingStyle, type ResolvedTheme, type ThemePref } from '../../shared/themes'
 export type { ThemePref } from '../../shared/themes'
 export type ReadingFont = 'theme' | 'serif' | 'sans'
@@ -32,6 +33,7 @@ export interface UiState {
   layoutMemory: Partial<Record<LayoutMode, PaneLayout>>
   expandedDirs: string[]
   recent: string[]
+  recentOpenedAt: Record<string, number>
   scrollByPath: Record<string, number>
   foldedHeadingsByPath: Record<string, string[]>
   sidebarTab: 'files' | 'recent' | 'tags'
@@ -64,6 +66,7 @@ const DEFAULTS: UiState = {
   layoutMemory: {},
   expandedDirs: [],
   recent: [],
+  recentOpenedAt: {},
   scrollByPath: {},
   foldedHeadingsByPath: {},
   sidebarTab: 'files',
@@ -94,7 +97,7 @@ function load(): UiState {
       layoutMode: p.layoutMode === 'reading' || p.layoutMode === 'writing' || p.layoutMode === 'immersive' ? p.layoutMode : 'custom',
       layoutMemory: p.layoutMemory && typeof p.layoutMemory === 'object' && !Array.isArray(p.layoutMemory) ? p.layoutMemory : {},
       expandedDirs: Array.isArray(p.expandedDirs) ? p.expandedDirs.filter(path => typeof path === 'string') : [],
-      recent: Array.isArray(p.recent) ? p.recent.filter(path => typeof path === 'string' && path.startsWith('/')).slice(0, 10) : [],
+      ...recentHistory(Array.isArray(p.recent) ? p.recent : [], p.recentOpenedAt),
       scrollByPath: Object.fromEntries(Object.entries(p.scrollByPath ?? {}).filter(([, top]) => Number.isFinite(top) && top >= 0)),
       foldedHeadingsByPath: Object.fromEntries(Object.entries(p.foldedHeadingsByPath ?? {}).filter(([, ids]) => Array.isArray(ids) && ids.every(id => typeof id === 'string'))),
       sidebarTab: p.sidebarTab === 'recent' || p.sidebarTab === 'tags' ? p.sidebarTab : 'files',
