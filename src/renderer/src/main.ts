@@ -15,6 +15,7 @@ import { reviewSaveConflict, ConflictDeferred } from './saveConflictDialog'
 import { EditorPane, SaveConflict, writeDraft } from './editor'
 import { clearPreview, currentPreviewSignal, renderPreview, ensurePreview, snapshotForExport, handleLinkClick, setTaskToggleHandler, onPreviewRendered } from './preview'
 import { DocumentOutline } from './outline'
+import { jumpInPreview } from './readingNavigation'
 import { setupSync } from './syncScroll'
 import { preserveReadingPosition } from './readingPosition'
 import { setupLightbox } from './lightbox'
@@ -28,6 +29,7 @@ import { applyFocusModes, toggleFocusMode, toggleTypewriter, setupFocusHighlight
 import { setWikilinkNav } from './wikilink'
 import { setBacklinkNav, refreshBacklinks } from './backlink'
 import { TabManager, type DocSession } from './docSession'
+import { setupDocumentTabs } from './documentTabs'
 import { bootPlugins, onPluginStateChange, pluginSnapshot } from './pluginRuntime'
 import { openPluginCenter, setupPluginCenter } from './pluginCenter'
 import { registerModelPlugin } from './modelReader'
@@ -45,7 +47,7 @@ import type { SearchMatch } from '../../shared/knowledge'
 import { setupReadingSettings, openReadingSettings, setupPreferenceFeedback } from './readingSettings'
 import { openDocumentTools } from './toolMenu'
 import { element } from './toolDialog'
-import { registerPanel, listPanels, getPanel, attachPanelResizers, fitWorkspace, type PanelDef, type PanelSlot } from './panels'
+import { registerPanel, listPanels, getPanel, attachResizer, fitWorkspace, type PanelDef, type PanelSlot } from './panels'
 import { setupImmersiveReading } from './immersive'
 import { activateLayout, setupLayoutMenu, updateLayoutMenu } from './layoutModes'
 
@@ -94,33 +96,6 @@ function cancelPendingPreview() {
 
 // ---------------- layout ----------------
 
-/** 编辑区分隔条：编辑区宽度有 fill/缩放专用逻辑，不进面板注册表 */
-function attachEditorResizer() {
-  const handle = $('#resizer-editor')
-  handle.addEventListener('pointerdown', (e) => {
-    e.preventDefault()
-    const startX = e.clientX
-    const startW = editorPane.getBoundingClientRect().width
-    handle.setPointerCapture(e.pointerId)
-    handle.classList.add('active')
-    const move = (ev: PointerEvent) => {
-      const w = Math.round(Math.min(1400, Math.max(240, startW + ev.clientX - startX)))
-      editorPane.style.width = `${w}px`
-    }
-    const up = () => {
-      handle.releasePointerCapture(e.pointerId)
-      handle.removeEventListener('pointermove', move)
-      handle.removeEventListener('pointerup', up)
-      handle.classList.remove('active')
-      getState().widths.editor = Math.round(editorPane.getBoundingClientRect().width)
-      saveState()
-      applyLayout()
-    }
-    handle.addEventListener('pointermove', move)
-    handle.addEventListener('pointerup', up)
-  })
-}
-
 /** 声明式注册内置侧栏面板，统一管理面板布局。 */
 function registerBuiltinPanels() {
   registerPanel({
@@ -153,6 +128,32 @@ function applyWorkspaceMode() {
   }, true)
 }
 
+// During a drag, use the same constraints as the final layout without
+// persisting tentative widths or re-rendering the toolbar and home screen.
+function sizePanes(widths = getState().widths) {
+  const hidden = getState().collapsed
+  const width = $('#workspace').clientWidth
+  const panelWidth = (p: PanelDef) => {
+    const owner = p.sharesWidth ? getPanel(p.sharesWidth) ?? p : p
+    const saved = widths[owner.id]
+    return Number.isFinite(saved) ? Math.min(owner.max, Math.max(owner.min, saved)) : owner.defaultWidth
+  }
+  const right = listPanels().filter(p => p.slot === 'right' && !hidden[p.id])
+  const rightWidth = hidden.rightRail ? 0 : Math.max(0, ...right.map(panelWidth))
+  const leftWidth = hidden.sidebar ? 0 : panelWidth(getPanel('sidebar')!)
+  const split = !!runtime.currentFile && !hidden.editor && !hidden.preview
+  const fit = fitWorkspace(width, split, leftWidth, rightWidth, preferredRail)
+  // Keep the previous width while a closing rail fades out of the flex row.
+  if (fit.left) sidebar.style.width = fit.left + 'px'
+  if (fit.right) rightRail.style.width = fit.right + 'px'
+  const previewReserve = Math.min(340, Math.ceil(fit.documentWidth / 2))
+  const limit = Math.min(1400, fit.documentWidth - previewReserve)
+  const editorWidth = Number.isFinite(widths.editor) ? Math.max(240, widths.editor) : 400
+  editorPane.style.width = hidden.preview && !hidden.editor ? '' : Math.min(editorWidth, limit) + 'px'
+  $('#resizer-editor').setAttribute('aria-valuemax', String(limit))
+  return fit
+}
+
 function applyLayout() {
   if (modelDocument !== runtime.currentFile) {
     modelDocument = runtime.currentFile
@@ -161,28 +162,15 @@ function applyLayout() {
   const s = getState()
   const collapsed = (id: string) => !!s.collapsed[id]
   editorPane.classList.toggle('pane-collapsed', collapsed('editor'))
+  $('#cursor-position').hidden = collapsed('editor')
   previewPane.classList.toggle('pane-collapsed', collapsed('preview'))
   updateLayoutMenu()
-  const width = $('#workspace').clientWidth
-  const panelWidth = (p: PanelDef) => {
-    const owner = p.sharesWidth ? getPanel(p.sharesWidth) ?? p : p
-    const saved = s.widths[owner.id]
-    return Number.isFinite(saved) ? Math.min(owner.max, Math.max(owner.min, saved)) : owner.defaultWidth
-  }
-  const right = listPanels().filter(p => p.slot === 'right' && !collapsed(p.id))
-  const rightWidth = collapsed('rightRail') ? 0 : Math.max(0, ...right.map(panelWidth))
-  const leftWidth = collapsed('sidebar') ? 0 : panelWidth(getPanel('sidebar')!)
-  const split = !!runtime.currentFile && !collapsed('editor') && !collapsed('preview')
-  const fit = fitWorkspace(width, split, leftWidth, rightWidth, preferredRail)
-  const editorWidth = Number.isFinite(s.widths.editor) ? Math.min(1400, Math.max(240, s.widths.editor)) : 400
+  const fit = sizePanes()
   // Backlink refresh checks every ancestor for visibility. Reveal the rail
   // before its children so reopening it actually loads the current document.
-  // Keep the previous width while a closing rail fades out of the flex row.
   // An inert rail immediately gives up its tab stops, even mid-transition.
-  for (const [rail, size] of [[sidebar, fit.left], [rightRail, fit.right]] as const) {
-    if (size) rail.style.width = `${size}px`
-    rail.inert = !size
-  }
+  sidebar.inert = !fit.left
+  rightRail.inert = !fit.right
   rightRail.classList.toggle('pane-collapsed', !fit.right)
   for (const p of listPanels()) {
     const c = collapsed(p.id) || !fit[p.slot]
@@ -199,18 +187,20 @@ function applyLayout() {
   $('#right-rail-expand').hidden = !!fit.right || !runtime.currentFile || immersive
   $('#sidebar-expand').hidden = !!fit.left || immersive
   // with the preview hidden the editor takes over the full area
-  const editorFills = collapsed('preview') && !collapsed('editor')
-  editorPane.classList.toggle('fill', editorFills)
-  const previewReserve = Math.min(340, Math.ceil(fit.documentWidth / 2))
-  editorPane.style.width = editorFills ? '' : `${Math.min(editorWidth, fit.documentWidth - previewReserve)}px`
+  editorPane.classList.toggle('fill', collapsed('preview') && !collapsed('editor'))
   $('#resizer-editor').classList.toggle('pane-collapsed', collapsed('editor') || collapsed('preview'))
   $('#btn-toggle-editor').setAttribute('aria-pressed', String(!collapsed('editor')))
   $('#btn-toggle-preview').setAttribute('aria-pressed', String(!collapsed('preview')))
   const welcome = !runtime.currentFile && !runtime.libraryRoot
+  // Broad :has() selectors here made progress and gutter mutations restyle
+  // every paragraph of an open document. Layout changes are much rarer.
+  const libraryHome = !runtime.currentFile && !!runtime.libraryRoot
+  document.body.classList.toggle('welcome', welcome)
+  $('#workspace').classList.toggle('library-home', libraryHome)
   emptyState.classList.toggle('visible', welcome)
   $('#workspace').inert = welcome
   updateToolbar()
-  $('#library-empty').classList.toggle('visible', !runtime.currentFile && !!runtime.libraryRoot)
+  $('#library-empty').classList.toggle('visible', libraryHome)
   if (!runtime.currentFile) renderHome()
 }
 
@@ -254,7 +244,7 @@ function togglePane(key: PaneKey) {
     preferredRail = undefined
   }
   saveState()
-  applyLayout()
+  positionPanes(() => keepReadingPosition(applyLayout), true)
 }
 
 function showRightRail(show: boolean) {
@@ -263,7 +253,7 @@ function showRightRail(show: boolean) {
   if (show && collapsed.outline && collapsed.backlink) collapsed.outline = false
   preferredRail = show ? 'right' : undefined
   saveState()
-  applyLayout()
+  positionPanes(() => keepReadingPosition(applyLayout), true)
 }
 
 function setupRailButtons(id: string, toggle: (show: boolean) => void) {
@@ -574,46 +564,7 @@ async function saveBeforeLeaving(write: () => Promise<void>, affected: readonly 
   }
 }
 
-/** tabbar 渲染：文件名 + 脏点 + 关闭按钮 */
-function renderTabs() {
-  const bar = document.getElementById('tabbar')
-  if (!bar) return
-  bar.innerHTML = ''
-  const paths = tabs.paths()
-  paths.forEach((p, i) => {
-    const tab = document.createElement('div')
-    const selected = i === tabs.activeIndex && runtime.currentFile === p
-    tab.className = 'doc-tab' + (selected ? ' active' : '') + (tabs.get(i)?.dirty ? ' dirty' : '')
-    tab.setAttribute('role', 'tab')
-    tab.setAttribute('aria-selected', String(selected))
-    tab.tabIndex = 0
-    const name = document.createElement('span')
-    name.className = 'tab-name'
-    name.textContent = p.split('/').pop() ?? p
-    tab.title = p
-    const close = document.createElement('button')
-    close.className = 'tab-close'
-    close.textContent = '×'
-    close.type = 'button'
-    close.title = `关闭「${name.textContent}」标签页`
-    close.setAttribute('aria-label', close.title)
-    close.addEventListener('click', (e) => {
-      e.stopPropagation()
-      void closeTabUi(i)
-    })
-    tab.addEventListener('click', () => void switchToTab(i))
-    tab.addEventListener('keydown', e => {
-      if (e.target === tab && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); void switchToTab(i) }
-    })
-    tab.addEventListener('auxclick', (e) => {
-      if (e.button === 1) void closeTabUi(i)
-    })
-    tab.appendChild(name)
-    tab.appendChild(close)
-    bar.appendChild(tab)
-  })
-  bar.querySelector('.active')?.scrollIntoView({ inline: 'nearest', block: 'nearest', behavior: 'instant' })
-}
+const renderTabs = setupDocumentTabs($('#tabbar'), tabs, () => runtime.currentFile, switchToTab, closeTabUi)
 
 async function switchToTab(i: number): Promise<void> {
   const target = tabs.get(i)
@@ -1029,7 +980,7 @@ function setupBackToTop() {
     () => btn.classList.toggle('show', previewScroll.scrollTop > 500),
     { passive: true },
   )
-  btn.addEventListener('click', () => previewScroll.scrollTo({ top: 0, behavior: 'smooth' }))
+  btn.addEventListener('click', () => jumpInPreview(previewScroll))
 }
 
 // ---------------- wiring ----------------
@@ -1437,8 +1388,8 @@ function setupActions() {
   })
 }
 
-function updateSaveStatus(dirty: boolean) {
-  saveStateEl.textContent = dirty ? '● 未保存' : '已保存'
+function updateSaveStatus(dirty: boolean, message = dirty ? '● 未保存' : '已保存') {
+  if (saveStateEl.textContent !== message) saveStateEl.textContent = message
   saveStateEl.classList.toggle('dirty', dirty)
   saveStateEl.classList.remove('failed')
   $('#save-retry').hidden = true
@@ -1455,6 +1406,7 @@ function setupEditorCallbacks() {
     document.title = `${d ? '● ' : ''}${name} — 墨页 · Inkleaf`
     void window.mdr.setWindowEdited(d && !!runtime.currentFile)
   }
+  editor.onSlowSave = () => updateSaveStatus(true, '保存中…')
   editor.onSaveError = (error) => {
     const conflict = error instanceof SaveConflict
     saveStateEl.textContent = conflict ? '● 文件发生变化，自动保存已暂停' : '● 保存失败，编辑仍已保留'
@@ -1489,8 +1441,9 @@ function setupPreviewScroll() {
     previewPane.classList.toggle('scrolled', previewScroll.scrollTop > 0)
     outline.updateActiveHeading()
     const range = previewScroll.scrollHeight - previewScroll.clientHeight
-    progress.hidden = !runtime.currentFile || !previewScroll.clientHeight || range <= 1
-    if (progress.hidden) return
+    const hidden = !runtime.currentFile || !previewScroll.clientHeight || range <= 1
+    if (progress.hidden !== hidden) progress.hidden = hidden
+    if (hidden) return
     const value = Math.max(0, Math.min(100, Math.round(previewScroll.scrollTop / range * 100)))
     if (meter.value !== value) {
       meter.value = value
@@ -1622,16 +1575,23 @@ async function boot() {
   setupActions()
   registerBuiltinCommands()
   registerBuiltinPanels()
-  attachPanelResizers(
-    (id) => getState().widths[id] ?? getPanel(id)?.defaultWidth ?? 200,
-    (id, w) => {
-      getState().widths[id] = w
+  const resize = (id: string) => ({
+    preview(width?: number) {
+      const widths = getState().widths
+      const tentative = width === undefined ? widths : { ...widths, [id]: width }
+      positionPanes(() => keepReadingPosition(() => sizePanes(tentative)))
     },
-    () => {
+    commit(width: number) {
+      getState().widths[id] = width
       saveState()
-      applyLayout()
+      positionPanes(() => keepReadingPosition(applyLayout), true)
     },
-  )
+  })
+  for (const panel of listPanels()) {
+    if (panel.sharesWidth) continue
+    attachResizer(panel.resizer, panel.widthTarget ?? panel.el, panel, resize(panel.id))
+  }
+  attachResizer($('#resizer-editor'), editorPane, { min: 240, max: 1400, slot: 'left' }, resize('editor'))
   editor.docNamesProvider = () => window.mdr.indexListNames()
   applyFocusModes()
   editor.setTypewriter(getState().typewriter)
@@ -1695,8 +1655,6 @@ async function boot() {
     void openFile(p)
   })
 
-  // 编辑器分隔条不属于面板注册表（编辑区宽度有专用逻辑），单独挂接
-  attachEditorResizer()
   window.addEventListener('resize', applyLayout)
 
   positionPanes = setupSync(editor, previewScroll, () => {
