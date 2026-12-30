@@ -1,5 +1,8 @@
+import '../styles/templates.css'
+import MarkdownIt from 'markdown-it'
+import { writingMarkdown } from './writingMarkdown'
 import { applyTemplate, localDate } from '../../shared/markdown-tools'
-import { stripMdExt } from './util'
+import { baseName, stripMdExt } from './util'
 import { element, input, toolDialog } from './toolDialog'
 import type { DocumentToolsContext } from './documentTools'
 interface Template { id: string; name: string; content: string }
@@ -38,20 +41,123 @@ export function openDaily(ctx:DocumentToolsContext, settings=false) {
     d.button('打开今日笔记',async()=>{await daily(ctx);d.dialog.close()})
   })
 }
-export function openTemplates(ctx:DocumentToolsContext) {
-  const expected=ctx.content(), file=ctx.path(), selection=ctx.selection(), d=toolDialog('文档模板',true)
-  void d.run(()=>{
-    let store=read(), selected=''
-    const select=element('select'); select.setAttribute('aria-label','选择模板')
-    const name=input('模板名称'), target=input('新文档路径（相对书库）','未命名.md'), text=element('textarea');text.rows=12;text.className='template-source';text.setAttribute('aria-label','模板内容')
-    d.body.append(select,name.wrap,text,element('p','支持 {{title}}、{{date}}、{{time}}；未知占位符保留原样。','tool-hint'),target.wrap)
-    const load=()=>{ selected=select.value; const template=store.templates.find(t=>t.id===selected);name.field.value=template?.name??'';text.value=template?.content??'' }
-    const refresh=()=>{select.replaceChildren();for(const t of store.templates){const o=element('option',t.name);o.value=t.id;select.append(o)}select.value=selected||store.templates[0]?.id||'';load()}
-    select.onchange=load;refresh()
-    d.button('新模板',()=>{selected='';select.value='';name.field.value='';text.value='';name.field.focus()})
-    d.button('保存模板',()=>{const n=name.field.value.trim();if(!n)throw new Error('请输入模板名称');if(store.templates.some(t=>t.name===n&&t.id!==selected))throw new Error('模板名已存在');const id=selected||crypto.randomUUID();const next={id,name:n,content:text.value};store={...store,templates:[...store.templates.filter(t=>t.id!==id),next]};write(store);selected=id;refresh();d.status.textContent='模板已保存'})
-    d.button('删除模板',async()=>{if(!selected)return;if(!await window.mdr.confirm({title:'删除模板',message:'删除本机保存的这个模板？已创建的文档不会改变。',okLabel:'删除'}))return;store.templates=store.templates.filter(t=>t.id!==selected);write(store);selected='';refresh()})
-    d.button('插入当前文档',async()=>{if(!file)throw new Error('请先打开文档');const title=stripMdExt(file);const insert=applyTemplate(text.value,title);await ctx.edit(file,expected,expected.slice(0,selection.from)+insert+expected.slice(selection.to));d.dialog.close()}).disabled=!file
-    d.button('据此新建文档',async()=>{const relative=target.field.value.trim(),title=stripMdExt(relative);const created=await ctx.mutate(()=>window.mdr.createDocument(relative,applyTemplate(text.value,title)),[]);d.dialog.close();await ctx.open(created)}).disabled=!ctx.root()
+
+export function openTemplates(ctx: DocumentToolsContext) {
+  const expected = ctx.content(), file = ctx.path(), selection = ctx.selection()
+  const d = toolDialog('文档模板', true)
+  d.dialog.classList.add('templates-dialog')
+  void d.run(() => {
+    let store = read()
+    const select = element('select')
+    select.setAttribute('aria-label', '选择模板')
+    const choose = element('label', '选择模板', 'tool-field')
+    choose.append(select)
+    const target = input('新文档路径（相对书库）', '未命名.md')
+    const library = ctx.root()
+    const text = element('textarea', '', 'template-source')
+    text.setAttribute('aria-label', '模板内容')
+    text.spellcheck = false
+    const source = element('label', '模板内容', 'tool-field')
+    source.append(text)
+    const usage = element('div', '', 'template-usage')
+    const preview = element('div', '', 'template-preview')
+    const title = element('output')
+    title.setAttribute('aria-label', '新文档标题预览')
+    const folder = element('span', library ? '保存到「' + (baseName(library) || '/') + '」书库' : '请先打开书库', 'tool-hint')
+    preview.append(element('span', '新文档标题', 'tool-hint'), title, folder,
+      element('p', '新建和插入使用左侧内容。要更新本机模板，请在「管理模板」中保存。', 'tool-hint'))
+    usage.append(choose, target.wrap, source, preview)
+    d.body.append(usage, element('p', '支持 {{title}}、{{date}}、{{time}}，其他占位符保留原样。', 'tool-hint'))
+
+    const manage = element('details', '', 'template-management')
+    const controls = element('div', '', 'tool-row')
+    const name = input('模板名称')
+    const fresh = element('button', '新模板')
+    controls.append(name.wrap, fresh)
+    manage.append(element('summary', '管理模板'), controls)
+    d.body.append(manage)
+    manage.ontoggle = () => {
+      if (manage.open) manage.scrollIntoView({ block: 'nearest' })
+    }
+
+    // Parse only Markdown tokens. Never render HTML or fetch resources from a template.
+    const markdown = new MarkdownIt().use(writingMarkdown)
+    const expand = (path: string) => applyTemplate(text.value, stripMdExt(path))
+    function updateTitle() {
+      const path = target.field.value.trim()
+      if (!path) {
+        title.textContent = '请填写新文档路径'
+        return
+      }
+      const tokens = markdown.parse(expand(path), {})
+      const h1 = tokens.findIndex(t => t.type === 'heading_open' && t.tag === 'h1')
+      const parts = h1 >= 0 ? tokens[h1 + 1]?.children : null
+      title.textContent = parts?.map(t => t.content).join('').trim() || '未设置一级标题'
+    }
+    target.field.oninput = text.oninput = updateTitle
+    function load() {
+      const template = store.templates.find(t => t.id === select.value)
+      name.field.value = template?.name ?? ''
+      text.value = template?.content ?? ''
+      remove.hidden = !template
+      d.status.textContent = ''
+      updateTitle()
+    }
+    function refresh(id = store.templates[0]?.id) {
+      select.replaceChildren()
+      for (const template of store.templates) {
+        const option = element('option', template.name)
+        option.value = template.id
+        select.append(option)
+      }
+      select.value = id ?? ''
+      load()
+    }
+    select.onchange = load
+    fresh.onclick = () => {
+      select.value = ''
+      load()
+      name.field.placeholder = '为新模板命名'
+      name.field.focus()
+    }
+    d.button('保存模板', () => {
+      const label = name.field.value.trim()
+      if (!label) throw new Error('请输入模板名称')
+      if (store.templates.some(t => t.name === label && t.id !== select.value)) throw new Error('模板名已存在')
+      const id = select.value || crypto.randomUUID()
+      const template = { id, name: label, content: text.value }
+      const next = { ...store, templates: [...store.templates.filter(t => t.id !== id), template] }
+      write(next)
+      store = next
+      refresh(id)
+      d.status.textContent = '模板已保存'
+    }, controls)
+    const remove = d.button('删除模板', async () => {
+      const template = store.templates.find(t => t.id === select.value)
+      if (!template || !await window.mdr.confirm({
+        title: '删除模板', message: '删除本机模板「' + template.name + '」？已创建的文档不会改变。', okLabel: '删除',
+      })) return
+      const next = { ...store, templates: store.templates.filter(t => t.id !== template.id) }
+      write(next)
+      store = next
+      refresh()
+      d.status.textContent = '已删除模板「' + template.name + '」'
+    }, controls)
+    remove.className = 'template-delete'
+    refresh()
+    d.button('插入当前文档', async () => {
+      if (!file) throw new Error('请先打开文档')
+      await ctx.edit(file, expected, expected.slice(0, selection.from) + expand(file) + expected.slice(selection.to))
+      d.dialog.close()
+    }).disabled = !file
+    const create = d.button('用此模板新建', async () => {
+      const relative = target.field.value.trim()
+      const content = expand(relative)
+      const created = await ctx.mutate(() => window.mdr.createDocument(relative, content), [])
+      d.dialog.close()
+      await ctx.open(created)
+    })
+    create.className = 'tool-primary'
+    create.disabled = !library
   })
 }
