@@ -360,6 +360,22 @@ app.whenReady().then(async () => {
     for (const filename of ['relative.png', '中文 空格%?#.png', 'raw%photo.png']) {
       assert.ok(context.protocolCalls.includes(assetUrl(path.join(ROOT, 'notes', filename))), 'The actual protocol must serve ' + filename)
     }
+    const html = await run(window, '__bugRegression.exportHtml()')
+    assert.ok(!html.includes(fixture) && !html.includes('data-image-path='), 'Successful and failed images must not export local paths')
+    assert.ok(!html.includes('mdasset://') && !html.includes('data-image-status='))
+    const moved = path.join(NEXT, 'moved.html')
+    await fs.writeFile(moved, html)
+    const page = new BrowserWindow({ show: false, webPreferences: { sandbox: true } })
+    try {
+      await page.loadFile(moved)
+      const images = await run(page, `Promise.all([...document.querySelectorAll('#preview img')].map(async image => {
+        image.loading = 'eager'
+        await image.decode()
+        return image.src.startsWith('data:image/png;base64,') && image.alt
+      }))`)
+      assert.deepEqual(images, valid)
+    } finally { page.destroy() }
+    assert.equal(await run(window, 'document.querySelectorAll("#preview img[data-image-path]").length'), valid.length)
   })
   await scenario('an old delayed image load cannot add errors to a newly opened document', { libraryRoot: ROOT }, async (window, context) => {
     let release

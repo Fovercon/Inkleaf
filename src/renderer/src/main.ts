@@ -4,7 +4,7 @@ import '../styles/codeBlockTools.css'
 import 'katex/dist/katex.min.css'
 
 import { getState, saveState, runtime, PaneKey, ThemePref } from './state'
-import { baseName, documentRoot } from './util'
+import { baseName, documentRoot, exportName } from './util'
 import { recentDocuments, recentGroups, recentHistory } from './recentDocuments'
 import { renderHomeActivity } from './home'
 import { applyTheme, setTheme, onThemeChange, isDark } from './theme'
@@ -1095,7 +1095,7 @@ async function exportTo(kind: 'pdf' | 'html', target: string, file = runtime.cur
       frame = await snapshotForExport(previewScroll, preview, text, file, true)
       checkDocument()
     }
-    const name = (file.split('/').pop() ?? 'export').replace(/\.(md|markdown|mdx)$/i, '')
+    const name = exportName(file)
     const html = await buildStandaloneHtml(frame.snapshot, name)
     checkDocument()
     if (kind === 'html') {
@@ -1132,7 +1132,7 @@ async function insertImageFrom(srcOverride?: string) {
 async function exportCurrent(kind: 'pdf' | 'html') {
   const file = runtime.currentFile
   if (!file || exporting) return
-  const name = (file.split('/').pop() ?? 'export').replace(/\.(md|markdown|mdx)$/i, '')
+  const name = exportName(file)
   const ext = kind === 'pdf' ? 'pdf' : 'html'
   const target = await window.mdr.saveExportPath(`${name}.${ext}`, ext)
   if (!target) return
