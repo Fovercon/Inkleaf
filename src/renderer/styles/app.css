@@ -1354,6 +1354,7 @@ body:not(.immersive) :is(#editor-pane, #preview-pane).scrolled > .pane-heading {
 }
 #editor-host .cm-searchMatch-selected { outline: 1px solid var(--accent); }
 #editor-host .cm-panels:has(.cm-search) {
+  flex: none;
   max-height: 48%;
   overflow: auto;
   color: var(--text);

@@ -41,11 +41,13 @@ module.exports = async ({ lib, openOutlineFile, run, until, switchLayout, checks
       editor.style.maxWidth = '260px'
       const fields = [...panel.querySelectorAll('.cm-textfield')]
       const captions = [...panel.querySelectorAll('.cm-button, label')]
+      const tray = panel.closest('.cm-panels')
       return {
         fields: fields.map(field => [field.placeholder, field.getAttribute('aria-label')]),
         captions: captions.map(control => control.textContent.trim()),
         close: panel.querySelector('[name=close]').getAttribute('aria-label'),
         fits: panel.clientWidth <= 260 && panel.scrollWidth <= panel.clientWidth &&
+          tray.scrollHeight <= tray.clientHeight + 1 &&
           captions.every(control => control.clientWidth > 0 && control.scrollWidth <= control.clientWidth + 1)
       }
     } finally { editor.style.maxWidth = original }
