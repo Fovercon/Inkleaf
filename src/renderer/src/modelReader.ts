@@ -110,7 +110,11 @@ export function registerModelPlugin(ctx: DocumentToolsContext, clearEditorSelect
     if (onlyModel) return
     clearTimeout(selectionTimer); dragging = false
     last = undefined; lastAuto = undefined
-    clearToolbar(); popup?.close(); chat?.close()
+    clearToolbar(); popup?.close()
+    // A first connection has no previous service or transcript to discard.
+    // Keep the local quote and draft, never a previously configured chat.
+    if (chat?.awaitingSetup()) return
+    chat?.close()
     const selection = window.getSelection()
     if (selection?.anchorNode && document.getElementById('preview')?.contains(selection.anchorNode)) selection.removeAllRanges()
     clearEditorSelection()
