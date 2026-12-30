@@ -576,6 +576,7 @@ app.whenReady().then(async()=>{
  await switchLayout('custom')
  checks.push('layout profiles retain manual changes across restart, compress empty links and fit narrow windows')
 
+ await require(path.join(process.cwd(),'tests','focus-checks.cjs'))({lib,openOutlineFile,run,until,switchLayout,checks,win})
  await require(path.join(process.cwd(),'tests','reading-position-checks.cjs'))({lib,openOutlineFile,run,click,switchLayout,checks})
 
  const sample=path.join(lib,'Typography.md')

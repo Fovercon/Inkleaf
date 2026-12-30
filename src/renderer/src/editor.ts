@@ -206,6 +206,7 @@ export class EditorPane {
   private loading = false
   onDirtyChange: ((dirty: boolean) => void) | null = null
   onDocChanged: (() => void) | null = null
+  onCursorActivity: ((contentChanged: boolean) => void) | null = null
   onStatsChange: ((count: string, position?: string) => void) | null = null
   onSaveError: ((error: unknown) => void) | null = null
   onSlowSave: (() => void) | null = null
@@ -283,6 +284,7 @@ export class EditorPane {
         },
       }),
       EditorView.updateListener.of((u) => {
+        if (u.docChanged || u.selectionSet || u.focusChanged) this.onCursorActivity?.(u.docChanged)
         if (u.docChanged && !this.loading) {
           this.setDirty(true)
           this.onDocChanged?.()
