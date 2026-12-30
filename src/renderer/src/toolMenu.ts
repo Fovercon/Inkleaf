@@ -6,7 +6,7 @@ import { formatShortcut } from './platform'
 import { runtime } from './state'
 import { element, toolPicker } from './toolDialog'
 
-type Tool = [id: string, icon: string, key?: string, alias?: string]
+type Tool = [id: string, icon: string, key?: string, ...aliases: string[]]
 
 function icon(name: string) {
   const ns = 'http://www.w3.org/2000/svg'
@@ -55,7 +55,7 @@ export function openDocumentTools() {
   }
   function commands(title: string, tools: Tool[], documentOnly = false) {
     const group = section(title)
-    for (const [id, glyph, key, alias] of tools) {
+    for (const [id, glyph, key, ...aliases] of tools) {
       const command = getCommand(id)
       if (!command) continue
       const title = command.title.replace(/…$/, '')
@@ -67,7 +67,8 @@ export function openDocumentTools() {
       }, group)
       button.prepend(icon(glyph))
       button.dataset.command = id
-      if (alias || title !== label) button.dataset.alias = alias ?? title
+      if (title !== label) aliases.push(title)
+      if (aliases.length) button.dataset.alias = aliases.join(' ')
       if (key) {
         button.dataset.accelerator = formatShortcut('CmdOrCtrl+' + key)
         button.setAttribute('aria-label', label)
@@ -85,7 +86,8 @@ export function openDocumentTools() {
       ['insert-toc', 'outline'], ['edit-table', 'table'], ['edit-image', 'image'], ['edit-link', 'link'],
     ]),
     commands('书库与工作区', [
-      ['advanced-search', 'search', 'Shift+F', '全文搜索'], ['rename-tag', 'tag'], ['recent-libraries', 'folder-open'],
+      ['advanced-search', 'search', 'Shift+F', '全文搜索', '全文查找', '书库查找', '查找替换', '查找与替换'],
+      ['rename-tag', 'tag'], ['recent-libraries', 'folder-open'],
       ['workspace-layouts', 'layout'], ['daily-settings', 'settings'],
     ]),
     selections,
@@ -127,13 +129,16 @@ export function openDocumentTools() {
     commands('切换主题', themes.map(({ id }) => ['theme-' + id, 'theme'])),
   ]
   let available: HTMLButtonElement[] = []
+  let restoreOrder: (() => void) | undefined
   function filter() {
+    restoreOrder?.()
+    restoreOrder = undefined
     const query = search.value.toLowerCase().trim()
     d.body.classList.toggle('is-filtered', !!query)
     if (query && !extra[0].isConnected) d.body.prepend(...extra)
     if (!query) for (const group of extra) group.remove()
     const terms = query.split(/\s+/)
-    available = []
+    let exact: HTMLButtonElement | undefined
     let matches = 0
     for (const group of d.body.querySelectorAll('section')) {
       const category = group.querySelector('h3')!.textContent
@@ -147,10 +152,23 @@ export function openDocumentTools() {
         if (button.hidden) continue
         visible = true
         matches++
-        if (!button.disabled) available.push(button)
+        if (button.textContent.toLowerCase() === query) exact ??= button
       }
       group.hidden = !visible
     }
+    // Keep the exact title with its category and use the same order for Tab,
+    // arrow keys and Enter. Restore the original grouping on the next input.
+    if (exact && matches > 1) {
+      const group = exact.parentElement!
+      const nextGroup = group.nextSibling, nextButton = exact.nextSibling
+      d.body.prepend(group)
+      group.querySelector('h3')!.after(exact)
+      restoreOrder = () => {
+        d.body.insertBefore(group, nextGroup)
+        group.insertBefore(exact, nextButton)
+      }
+    }
+    available = [...d.body.querySelectorAll<HTMLButtonElement>('button:enabled:not([hidden])')]
     available[0]?.classList.add('tool-first')
     d.status.textContent = !matches ? '未找到匹配的工具' : !available.length ? '请先打开文档或书库，再使用这些工具。' : ''
     d.body.scrollTop = 0
