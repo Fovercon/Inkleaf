@@ -30,7 +30,13 @@ app.whenReady().then(async () => {
   await fs.mkdir(root, { recursive: true }); await fs.mkdir(app.getPath('userData'), { recursive: true })
   await fs.writeFile(file, '# Note\nfirst\n')
   await fs.writeFile(path.join(app.getPath('userData'), 'session.json'), JSON.stringify({ libraryRoot: root, lastFile: file }))
-  registerIpc()
+  // Observe actual requests, including duplicates that wouldn't change the final result count.
+  const requests = [], handle = ipcMain.handle
+  ipcMain.handle = function (channel, listener) {
+    if (!['knowledge:search', 'knowledge:preview', 'knowledge:apply', 'fs:write'].includes(channel)) return handle.call(this, channel, listener)
+    return handle.call(this, channel, (...args) => { requests.push(channel); return listener(...args) })
+  }
+  try { registerIpc() } finally { ipcMain.handle = handle }
   const confirmations = []
   ipcMain.removeHandler('dialog:confirm'); ipcMain.handle('dialog:confirm', (_event, options) => {
     confirmations.push(options.title)
@@ -469,6 +475,106 @@ app.whenReady().then(async () => {
   await run('__knowledge.openLibrary(' + JSON.stringify(root) + ')')
   assert.equal(await run('document.querySelector("#library-watch-warning").hidden'), true)
   check('saving, renaming, undo and removing tags keep a live filter in sync when file watching fails')
+
+  const library = path.join(temporary, 'search'), text = '# River\n\n水位线\n'
+  await fs.mkdir(library)
+  await fs.mkdir(path.join(library, '沿岸资料'))
+  const files = ['Alpha', 'Beta', 'Gamma', 'Delta'].map(name => path.join(library, name + '.md'))
+  for (const name of files) await fs.writeFile(name, text)
+  await run('__knowledge.openLibrary(' + JSON.stringify(library) + ')')
+  const openFirst = () => run('__knowledge.openFile(' + JSON.stringify(files[0]) + ')')
+  await openFirst()
+  window.setSize(1280, 900)
+  await run('document.querySelector("#tab-files").click()')
+  const filter = value => run(`{
+    const field = document.querySelector('#tree-filter-input')
+    field.focus(); field.value = ${JSON.stringify(value)}; field.dispatchEvent(new Event('input'))
+  }`)
+  const query = `document.querySelector('input[aria-label="搜索内容"]')`
+  const hits = () => run(`[...document.querySelectorAll('.search-hit')].map(b => b.textContent)`)
+  const status = () => run(`document.querySelector('.tool-status').textContent`)
+  const jump = async () => {
+    await run(`document.querySelectorAll('.search-hit')[1].click()`)
+    await until(`!document.querySelector('dialog') && __knowledge.runtime.currentFile !== ${JSON.stringify(files[0])} && __knowledge.editor.sourceSelection().from === ${text.indexOf('水位线')}`)
+    assert.deepEqual(await run('__knowledge.editor.sourceSelection()'), { from: text.indexOf('水位线'), to: text.indexOf('水位线') + 3 })
+    return run('__knowledge.runtime.currentFile')
+  }
+  requests.length = 0
+  await command('advanced-search')
+  await run(`{
+    const replacement = document.querySelector('input[aria-label="替换为"]')
+    replacement.value='不应写入'; replacement.focus()
+  }`)
+  enter(); await ready()
+  await run(`${query}.focus()`)
+  await window.webContents.insertText('水位线')
+  await run(`for (const options of [{isComposing:true}, {keyCode:229}, {repeat:true}, {shiftKey:true}, {ctrlKey:true}, {metaKey:true}, {altKey:true}]) {
+    ${query}.dispatchEvent(new KeyboardEvent('keydown', {key:'Enter', bubbles:true, ...options}))
+  }`)
+  await ready()
+  assert.deepEqual(requests, [])
+  enter()
+  await until(`document.querySelector('.tool-status')?.textContent.includes('4 篇文档')`)
+  await ready()
+  assert.equal(await status(), '4 篇文档，4 处匹配')
+  assert.deepEqual(requests, ['knowledge:search'])
+  assert.equal(await run(`document.activeElement === ${query}`), true)
+  const fromEnter = await hits()
+  assert.equal(fromEnter.length, 4)
+  const destination = await jump()
+  await openFirst()
+  await command('advanced-search')
+  await run(`${query}.value='水位线'`)
+  await click('搜索'); await ready()
+  assert.equal(await status(), '4 篇文档，4 处匹配')
+  assert.deepEqual(await hits(), fromEnter)
+  assert.equal(await jump(), destination)
+  assert.deepEqual(requests, ['knowledge:search', 'knowledge:search'])
+  for (const name of files) assert.equal(await fs.readFile(name, 'utf8'), text)
+  check('Enter and Search return the same ordered hits and selection without triggering replacement, repeats or IME commits')
+
+  requests.length = 0
+  await filter('beta')
+  assert.deepEqual(await run(`[...document.querySelectorAll('.tree-name.file')].map(n => n.textContent)`), ['Beta.md'])
+  assert.ok(await run(`!document.querySelector('.search-miss')`))
+  await filter('沿岸')
+  assert.ok(await run(`document.querySelector('.tree-name.folder')?.textContent==='沿岸资料' && !!document.querySelector('.search-miss button')`))
+  await filter('水'); await filter('水位线')
+  assert.match(await run(`document.querySelector('#tree-filter-input').placeholder`), /文件名/)
+  assert.match(await run(`document.querySelector('.search-miss').textContent`), /文件名.*全文.*水位线/)
+  assert.deepEqual(requests, [])
+  const key = keyCode => {
+    window.webContents.sendInputEvent({ type: 'keyDown', keyCode })
+    window.webContents.sendInputEvent({ type: 'keyUp', keyCode })
+  }
+  key('Tab')
+  await until(`document.activeElement.matches('.search-miss button')`)
+  enter(); await ready()
+  assert.equal(await run(`${query}.value`), '水位线')
+  assert.deepEqual(await hits(), fromEnter)
+  assert.deepEqual(requests, ['knowledge:search'])
+  assert.equal(await run(`document.activeElement === ${query}`), true)
+  await run(`${query}.value='正文里没有这个词'`)
+  enter()
+  await until(`document.querySelector('.tool-status')?.textContent.includes('0 篇文档，0 处匹配')`)
+  assert.deepEqual(await hits(), [])
+  assert.deepEqual(requests, ['knowledge:search', 'knowledge:search'])
+  key('Escape')
+  await until(`!document.querySelector('dialog') && document.activeElement.matches('.search-miss button, #tree-filter-input')`)
+  assert.equal(await run(`document.querySelector('#tree-filter-input').value`), '水位线')
+  requests.length = 0
+  const missingQuery = '  MiXeD <b> & 水位线 ' + 'x'.repeat(80) + '  '
+  await filter(missingQuery)
+  assert.equal(await run(`!!document.querySelector('.search-miss b')`), false)
+  assert.equal(await run(`document.querySelector('#file-tree').scrollWidth <= document.querySelector('#file-tree').clientWidth`), true)
+  await run(`document.querySelector('.search-miss button').click()`); await ready()
+  assert.equal(await run(`${query}.value`), missingQuery)
+  assert.match(await status(), /0 篇文档，0 处匹配/)
+  assert.deepEqual(await hits(), [])
+  assert.deepEqual(requests, ['knowledge:search'])
+  await click('关闭'); await filter('')
+  assert.equal(await run(`document.querySelectorAll('.tree-name.file').length`), 4)
+  check('filename filtering stays local; keyboard and click explicitly search full text once, preserving the query and focus')
   console.log(`${checks} knowledge UI checks passed`)
   await flushSessionWrites(); window.destroy(); app.exit(0)
 }).catch(error => { console.error(error); app.exit(1) })

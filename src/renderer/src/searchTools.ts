@@ -37,11 +37,11 @@ export function showBatch(d: ToolDialog, preview: BatchPreview, ctx: DocumentToo
   }, box).disabled = !preview.files.length
 }
 
-export function openAdvancedSearch(ctx: DocumentToolsContext, openHit: (hit: SearchMatch) => Promise<void>) {
+export function openAdvancedSearch(ctx: DocumentToolsContext, openHit: (hit: SearchMatch) => Promise<void>, initialQuery = '') {
   if (!ctx.root()) return
   const d = toolDialog('书库搜索与替换', true), form = element('div', '', 'tool-row')
   const fields = {
-    query: input('搜索内容'), path: input('路径包含'), tag: input('标签（含子标签）'),
+    query: input('搜索内容', initialQuery), path: input('路径包含'), tag: input('标签（含子标签）'),
     propertyKey: input('属性名'), propertyValue: input('属性值（可选）'), replacement: input('替换为'),
   }
   Object.values(fields).forEach(f => form.append(f.wrap)); d.body.append(form)
@@ -55,7 +55,7 @@ export function openAdvancedSearch(ctx: DocumentToolsContext, openHit: (hit: Sea
   const invalidate = () => d.body.querySelector('.batch-preview')?.remove()
   form.addEventListener('input', invalidate); optionsRow.addEventListener('input', invalidate)
   const options = (): SearchOptions => ({ query: fields.query.field.value, path: fields.path.field.value.trim(), tag: fields.tag.field.value.trim().replace(/^#/, ''), propertyKey: fields.propertyKey.field.value.trim(), propertyValue: fields.propertyValue.field.value, ...Object.fromEntries([...flags].map(([k, v]) => [k, v.checked])) })
-  d.button('搜索', async () => {
+  const search = async () => {
     invalidate(); await ctx.save(); const result = await window.mdr.advancedSearch(options()); results.replaceChildren()
     for (const match of result.matches) {
       const b = d.button('', () => {
@@ -67,11 +67,23 @@ export function openAdvancedSearch(ctx: DocumentToolsContext, openHit: (hit: Sea
       b.append(element('span', location, 'search-hit-location'), searchSnippet(match))
     }
     d.status.textContent = `${result.files} 篇文档，${result.total} 处匹配${result.truncated ? '；仅显示前 1000 条，请缩小范围' : ''}`
+    if (!result.files) d.status.textContent += '。请尝试其他关键词或放宽筛选条件。'
+  }
+  d.button('搜索', search)
+  fields.query.field.addEventListener('keydown', async event => {
+    if (event.key !== 'Enter' || event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
+        event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+    event.preventDefault()
+    if (event.repeat) return
+    await d.run(search)
+    // The busy state temporarily disables inputs, which can drop keyboard focus.
+    if (d.dialog.open && document.activeElement === document.body) fields.query.field.focus({ preventScroll: true })
   })
   d.button('预览替换', async () => {
     await ctx.save(); const preview = await window.mdr.replacePreview(options(), fields.replacement.field.value)
     results.replaceChildren(); showBatch(d, preview, ctx)
   })
+  if (initialQuery) void d.run(search)
 }
 
 export function openTagRename(ctx: DocumentToolsContext, initial = '') {

@@ -27,6 +27,7 @@ export class FileTree {
   private documentCount = 0
 
   onOpenFile: ((path: string, newTab?: boolean) => void) | null = null
+  onSearchLibrary: (() => void) | null = null
   onCreated: ((path: string) => void) | null = null
   onRenamed: ((info: { oldPath: string; newPath: string; isDir: boolean }) => void) | null = null
   onDeleted: ((path: string) => void | Promise<void>) | null = null
@@ -135,25 +136,36 @@ export class FileTree {
   private render() {
     const expanded = new Set(getState().expandedDirs)
     this.host.innerHTML = ''
-    const filtered = this.filteredNodes()
-    if (this.filterQuery && !filtered.length) {
+    const { filtered, hasFile } = this.filteredNodes()
+    if (this.filterQuery && !hasFile) {
       const empty = document.createElement('div')
       empty.className = 'tree-empty search-miss'
-      empty.textContent = `没有匹配「${this.filterQuery}」的文件`
+      empty.textContent = '没有匹配的文件名'
+      if (runtime.libraryRoot && this.onSearchLibrary) {
+        const search = document.createElement('button')
+        search.type = 'button'
+        search.textContent = `在书库全文中搜索「${this.filterQuery}」`
+        search.onclick = this.onSearchLibrary
+        empty.append(search)
+      }
       this.host.appendChild(empty)
-      return
+      if (!filtered.length) return
     }
     this.host.appendChild(this.buildList(filtered, expanded))
   }
 
-  private filteredNodes(): TreeNode[] {
-    if (!this.filterQuery) return this.nodes
+  private filteredNodes() {
+    if (!this.filterQuery) return { filtered: this.nodes, hasFile: false }
     const ql = this.filterQuery.toLowerCase()
+    let hasFile = false
     const walk = (ns: TreeNode[]): TreeNode[] => {
       const out: TreeNode[] = []
       for (const n of ns) {
         if (n.type === 'file') {
-          if (n.name.toLowerCase().includes(ql)) out.push(n)
+          if (n.name.toLowerCase().includes(ql)) {
+            hasFile = true
+            out.push(n)
+          }
         } else {
           const children = walk(n.children ?? [])
           if (children.length || n.name.toLowerCase().includes(ql)) out.push({ ...n, children })
@@ -161,7 +173,8 @@ export class FileTree {
       }
       return out
     }
-    return walk(this.nodes)
+    const filtered = walk(this.nodes)
+    return { filtered, hasFile }
   }
 
   private hlName(name: string): string {

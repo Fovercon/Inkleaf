@@ -1816,6 +1816,7 @@ async function boot() {
 
   const filterInput = $('#tree-filter-input') as HTMLInputElement
   filterInput.addEventListener('input', () => tree.setFilter(filterInput.value))
+  tree.onSearchLibrary = () => openAdvancedSearch(documentTools, openSearchResult, filterInput.value)
 
   applyLayout()
   setSidebarTab(getState().sidebarTab)
