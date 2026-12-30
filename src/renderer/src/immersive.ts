@@ -1,7 +1,18 @@
 import '../styles/immersive.css'
+import type { EditorPane } from './editor'
+import type { PanelSlot } from './panels'
+import type { LayoutMode } from './state'
+
+export interface ReadingOrigin {
+  mode: LayoutMode
+  rail?: PanelSlot
+  previewTop: number
+  editorTop: number
+  readingTop: number
+}
 
 /** Overlay the controls without resizing the scroll container or moving its reading anchor. */
-export function setupImmersiveReading(preview: HTMLElement, exit: () => void) {
+export function setupImmersiveReading(preview: HTMLElement, editor: EditorPane, exit: (origin?: ReadingOrigin) => void) {
   const controls = [...document.querySelectorAll<HTMLElement>('#titlebar, #document-bar, #preview-pane > .pane-heading')]
   const layout = document.getElementById('btn-layout-menu')!
   const menus = ':is(#layout-menu, #file-menu, .settings-popover):popover-open'
@@ -11,6 +22,32 @@ export function setupImmersiveReading(preview: HTMLElement, exit: () => void) {
   let pointer = false
   let timer: number | undefined
   let introUntil = 0
+
+  // Record focus before a real pointer click moves it into the layout menu.
+  let prior: HTMLElement | undefined
+  const rememberFocus = () => {
+    const current = document.activeElement
+    prior = current instanceof HTMLElement && current.closest('#workspace') ? current : undefined
+  }
+  layout.addEventListener('pointerdown', rememberFocus)
+  document.getElementById('layout-menu')!.addEventListener('beforetoggle', event => {
+    if (event.newState === 'open' && document.activeElement !== layout) rememberFocus()
+  })
+
+  // Layout preferences already capture widths and panes on departure. Keep
+  // the transient return point in this window, only for the same document.
+  let origin: (ReadingOrigin & { focus?: HTMLElement }) | undefined
+  window.addEventListener('inkleaf-document-changed', () => { origin = prior = undefined })
+  function rememberOrigin(from: LayoutMode, to: LayoutMode, rail?: PanelSlot) {
+    const focus = prior
+    prior = undefined
+    if (from === to) return
+    origin = to === 'immersive' && editor.currentPath ? {
+      mode: from, rail, focus, previewTop: preview.scrollTop,
+      editorTop: editor.view?.scrollDOM.scrollTop ?? 0, readingTop: 0,
+    } : undefined
+    return origin
+  }
 
   function reveal(show: boolean) {
     document.body.classList.toggle('reading-quiet', !show)
@@ -56,7 +93,14 @@ export function setupImmersiveReading(preview: HTMLElement, exit: () => void) {
     if (event.target instanceof Element && event.target.closest('input, textarea, [contenteditable="true"]')) return
     event.preventDefault()
     if (event.key === 'Escape') {
-      exit()
+      const source = origin
+      origin = undefined
+      exit(source)
+      const focus = source?.focus
+      if (focus?.isConnected && focus.getClientRects().length && !focus.closest('[inert]')) {
+        if (focus === editor.view?.contentDOM) editor.focus()
+        else focus.focus({ preventScroll: true })
+      }
     } else {
       keyboard = true
       reveal(true)
@@ -64,7 +108,7 @@ export function setupImmersiveReading(preview: HTMLElement, exit: () => void) {
     }
   }, true)
 
-  return (enabled: boolean) => {
+  function setImmersive(enabled: boolean) {
     if (active === enabled) return
     active = enabled
     keyboard = pointer = false
@@ -75,4 +119,5 @@ export function setupImmersiveReading(preview: HTMLElement, exit: () => void) {
     reveal(true)
     schedule()
   }
+  return { setImmersive, rememberOrigin }
 }
