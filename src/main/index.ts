@@ -3,7 +3,8 @@ import path from 'node:path'
 import fs from 'node:fs'
 import fsp from 'node:fs/promises'
 import { pathToFileURL } from 'node:url'
-import { registerIpc, rebuildDockMenu, stopWatch, flushSessionWrites } from './ipc'
+import { registerIpc, rebuildDockMenu, stopLibrary, flushSessionWrites } from './ipc'
+import { LibraryProcess } from './libraryProcess'
 import { handleLocalAsset } from './local-assets'
 import { registerPluginIpc, resolvePluginFile } from './plugins-host'
 import { registerServiceIpc } from './services-host'
@@ -21,6 +22,7 @@ protocol.registerSchemesAsPrivileged([
 
 const RENDERER_ROOT = path.join(__dirname, 'renderer')
 const readyWindows = new Set<number>()
+const library = new LibraryProcess()
 
 // Keep the existing profile so rebranding preserves libraries, themes and recents.
 app.setPath('userData', process.env.MDR_TEST
@@ -37,7 +39,8 @@ app.on('before-quit', event => {
   if (closingResources) return
   closingResources = true
   if (process.env.MDR_TEST) console.log('[quit-check] stopping file watcher')
-  void Promise.all([stopWatch(), flushSessionWrites()]).finally(() => {
+  void Promise.all([stopLibrary(), flushSessionWrites()]).finally(() => {
+    library.stop()
     resourcesClosed = true
     if (process.env.MDR_TEST) console.log('[quit-check] watcher stopped')
     app.quit()
@@ -124,7 +127,7 @@ if (!gotLock) {
         } })
       } catch { return new Response('not found', { status: 404 }) }
     })
-    registerIpc()
+    registerIpc(library)
     registerPluginIpc()
     registerServiceIpc()
     if (process.env.MDR_TEST) void writeSamplePlugin()
@@ -141,9 +144,14 @@ if (!gotLock) {
 
 app.on('window-all-closed', () => {
   if (process.env.MDR_TEST || process.platform !== 'darwin') app.quit()
+  else {
+    void stopLibrary()
+    library.stop()
+  }
 })
 
 async function createWindow() {
+  library.resume()
   // UI checks edit a private copy, keeping the source fixtures and real profile intact.
   const testLibrary = path.join(app.getPath('userData'), 'test-library')
   if (process.env.MDR_TEST) {
@@ -168,7 +176,7 @@ async function createWindow() {
     },
   })
   const contentsId = win.webContents.id
-  guardDocumentWindow(win)
+  guardDocumentWindow(win, paused => library.pauseScans(paused))
   win.webContents.on('did-start-loading', () => readyWindows.delete(contentsId))
   win.webContents.once('destroyed', () => readyWindows.delete(contentsId))
   if (process.env.MDR_TEST) win.once('closed', () => console.log(`[quit-check] window ${contentsId} closed`))

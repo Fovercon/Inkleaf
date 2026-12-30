@@ -67,7 +67,14 @@ ipcMain.handle('doc-regression:trash', (event, path) => {
   context.trashAttempts++
   for (const key of [...context.files.keys()]) if (key === path || key.startsWith(path + '/')) context.files.delete(key)
 })
-ipcMain.handle('doc-regression:exists', (event, path) => contextFor(event).files.has(path))
+ipcMain.handle('doc-regression:exists', async (event, path) => {
+  const context = contextFor(event)
+  if (context.pauseExists) {
+    context.pauseExists.requested = path
+    await context.pauseExists.gate
+  }
+  return context.files.has(path)
+})
 ipcMain.handle('doc-regression:confirm', (event, options) => {
   const context = contextFor(event)
   context.dialogs.push(options)
@@ -283,6 +290,168 @@ app.whenReady().then(async () => {
     release()
     await until(() => window.isDestroyed())
     assert.match(context.files.get(A), /KEEP MY DRAFT AND THIS/)
+  })
+  await scenario('close-interrupts-target-read-but-waits-for-active-and-cached-drafts', { libraryRoot: ROOT, lastFile: C }, async (window, context) => {
+    await open(window, A, true)
+    await run(window, `(() => {
+      const tab = window.__docRegression.tabs.get(0)
+      tab.dirty = true; tab.editorJSON.doc += ' HIDDEN DRAFT'
+    })()`)
+    let finishRead, finishWrite
+    context.pauseRead = { path: B, gate: new Promise(resolve => { finishRead = resolve }) }
+    context.pauseWrite = new Promise(resolve => { finishWrite = resolve })
+    try {
+      await run(window, 'void window.__docRegression.openFile(' + JSON.stringify(B) + ')')
+      await until(() => context.reads.includes(B))
+      await type(window, ' DURING READ')
+      window.close(); window.close()
+      await until(() => context.attempts.length === 1, 'close to start saving without waiting for B')
+      assert.equal(context.attempts[0].path, A)
+      assert.equal(window.isDestroyed(), false)
+      assert.equal(context.writes.length, 0)
+      finishWrite()
+      await until(() => window.isDestroyed(), 'close after both drafts have been saved')
+      assert.deepEqual(context.writes.map(write => write.path), [A, C])
+      assert.match(context.files.get(A), /DURING READ/)
+      assert.match(context.files.get(C), /HIDDEN DRAFT/)
+      assert.deepEqual(context.session.tabs, [C, A])
+      assert.equal(context.session.lastFile, A)
+    } finally { finishRead(); finishWrite() }
+  })
+  await scenario('cancelled-quit-ignores-late-target-and-reenables-navigation', { libraryRoot: ROOT, lastFile: A }, async (window, context) => {
+    let finishRead
+    context.pauseRead = { path: B, gate: new Promise(resolve => { finishRead = resolve }) }
+    try {
+      const switching = open(window, B)
+      await until(() => context.reads.includes(B))
+      const queued = open(window, C)
+      await type(window, ' STILL HERE')
+      context.failWrites = true
+      app.quit()
+      await until(() => context.dialogs.length === 1, 'save decision while B is unavailable')
+      assert.equal(await switching, false)
+      assert.equal(await queued, false)
+      assert.equal(context.reads.includes(C), false)
+      await idle(window)
+      context.failWrites = false
+      await type(window, ' AFTER CANCEL')
+      finishRead()
+      await run(window, 'window.mdr.readFile(' + JSON.stringify(B) + ')')
+      const state = await snapshot(window)
+      assert.equal(state.currentFile, A)
+      assert.deepEqual(state.paths, [A])
+      assert.equal(state.dirty, true)
+      assert.match(state.content, /STILL HERE AFTER CANCEL/)
+      assert.equal(await open(window, B, true), true)
+      assert.match(context.files.get(A), /STILL HERE AFTER CANCEL/)
+      assert.equal((await snapshot(window)).currentFile, B)
+      window.close()
+      await until(() => window.isDestroyed())
+    } finally { finishRead() }
+  })
+  await scenario('close-interrupts-watcher-read-but-honors-conflict-choice', { libraryRoot: ROOT, lastFile: A }, async (window, context) => {
+    let finishRead
+    const before = context.reads.length
+    context.pauseRead = { path: A, gate: new Promise(resolve => { finishRead = resolve }) }
+    try {
+      context.files.set(A, 'OTHER EDITOR')
+      window.webContents.send('doc-regression:fs', { path: A, event: 'change' })
+      await until(() => context.reads.length > before)
+      await type(window, ' LOCAL DRAFT')
+      window.close()
+      await clickConflict(window, '稍后处理')
+      await idle(window)
+      assert.equal(window.isDestroyed(), false)
+      assert.equal(context.files.get(A), 'OTHER EDITOR')
+      await type(window, ' AFTER CANCEL')
+      window.close()
+      await clickConflict(window, '将草稿保存到原文件')
+      await until(() => window.isDestroyed())
+      assert.match(context.files.get(A), /LOCAL DRAFT AFTER CANCEL/)
+    } finally { finishRead() }
+  })
+  await scenario('close-interrupts-existence-check-and-protects-the-inactive-draft', { libraryRoot: ROOT, lastFile: A }, async (window, context) => {
+    await open(window, B, true)
+    await run(window, `(() => {
+      const tab = window.__docRegression.tabs.get(0)
+      tab.dirty = true; tab.editorJSON.doc += ' HIDDEN DRAFT'
+    })()`)
+    const original = context.files.get(A)
+    context.files.delete(A)
+    let finishCheck
+    context.pauseExists = { gate: new Promise(resolve => { finishCheck = resolve }) }
+    try {
+      const switching = open(window, A)
+      await until(() => context.pauseExists.requested === A)
+      window.close()
+      await clickConflict(window, '稍后处理')
+      await idle(window)
+      assert.equal(await switching, false)
+      assert.deepEqual((await snapshot(window)).paths, [A, B])
+      context.files.set(A, original)
+      finishCheck()
+      await run(window, 'window.mdr.exists(' + JSON.stringify(A) + ')')
+      assert.equal(context.dialogs.length, 0)
+      assert.equal((await snapshot(window)).currentFile, B)
+      window.close()
+      await until(() => window.isDestroyed())
+      assert.match(context.files.get(A), /HIDDEN DRAFT/)
+    } finally { finishCheck() }
+  })
+  await scenario('deleted-document-cannot-accept-input-while-opening-neighbor', { libraryRoot: ROOT, tabs: [A, B], activeIndex: 0 }, async (window, context) => {
+    let finishRead
+    context.pauseRead = { path: B, gate: new Promise(resolve => { finishRead = resolve }) }
+    try {
+      context.files.delete(A)
+      window.webContents.send('doc-regression:fs', { path: A, event: 'unlink' })
+      await until(() => context.reads.includes(B))
+      await type(window, ' NO DOCUMENT')
+      const state = await snapshot(window)
+      assert.equal(state.editorPath, null)
+      assert.equal(state.content, '')
+      assert.equal(state.dirty, false)
+      window.close()
+      await until(() => window.isDestroyed())
+      assert.deepEqual(context.session.tabs, [B])
+      assert.equal(context.session.lastFile, null)
+      assert.equal(context.attempts.length, 0)
+      assert.equal(context.files.has(A), false)
+    } finally { finishRead() }
+  })
+  await scenario('cancel-conflict-reread-without-cancelling-a-copy-write', { libraryRoot: ROOT, lastFile: A }, async (window, context) => {
+    await type(window, ' LOCAL DRAFT')
+    context.files.set(A, 'EXTERNAL')
+    context.copyTarget = ROOT + '/A-rescue.md'
+    let finishRead, finishWrite
+    context.pauseRead = { path: A, gate: new Promise(resolve => { finishRead = resolve }) }
+    try {
+      window.close()
+      await clickConflict(window, '重新对比')
+      await clickConflict(window, '取消读取')
+      await until(() => run(window, '!!document.querySelector("dialog[open] .tool-status.error")'))
+      assert.match(await run(window, 'document.querySelector("dialog[open] .tool-diff").textContent'), /EXTERNAL/)
+      context.pauseWrite = new Promise(resolve => { finishWrite = resolve })
+      await clickConflict(window, '另存草稿副本…')
+      await until(() => context.attempts.some(attempt => attempt.path === context.copyTarget))
+      assert.equal(await run(window, '!!document.querySelector("dialog[open] button:enabled")'), false)
+      assert.equal(context.files.has(context.copyTarget), false)
+      finishWrite()
+      await clickConflict(window, '取消读取')
+      assert.match(context.files.get(context.copyTarget), /LOCAL DRAFT/)
+      await clickConflict(window, '稍后处理')
+      await idle(window)
+      await type(window, ' AFTER CANCEL')
+      finishRead()
+      await run(window, 'window.mdr.readFile(' + JSON.stringify(A) + ')')
+      const draft = await snapshot(window)
+      assert.equal(draft.dirty, true)
+      assert.match(draft.content, /LOCAL DRAFT AFTER CANCEL/)
+      assert.equal(context.files.get(A), 'EXTERNAL')
+      window.close()
+      await clickConflict(window, '将草稿保存到原文件')
+      await until(() => window.isDestroyed())
+      assert.match(context.files.get(A), /LOCAL DRAFT AFTER CANCEL/)
+    } finally { finishRead(); finishWrite?.() }
   })
   await scenario('native-close-can-explicitly-discard-after-save-failure', { libraryRoot: ROOT, lastFile: A }, async (window, context) => {
     await type(window, ' DISCARD'); context.failWrites = true; context.choice = 'discard'

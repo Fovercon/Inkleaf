@@ -60,7 +60,7 @@ export class FileTree {
     const sequence = ++this.refreshSequence
     const root = runtime.libraryRoot
     const nodes = await window.mdr.readTree()
-    if (sequence !== this.refreshSequence || root !== runtime.libraryRoot) return
+    if (!nodes || sequence !== this.refreshSequence || root !== runtime.libraryRoot) return
     this.load(nodes)
   }
 

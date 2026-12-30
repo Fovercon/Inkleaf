@@ -6,9 +6,11 @@ export class ConflictDeferred extends Error {
   constructor() { super('草稿已保留，自动保存已暂停') }
 }
 
+type ReadOriginal = () => Promise<string | null>
+
 export function reviewSaveConflict(
-  initial: SaveConflict, draft: () => string,
-  refresh: () => Promise<SaveConflict | null>, copy: () => Promise<boolean>,
+  initial: SaveConflict, draft: () => string, readOriginal: ReadOriginal,
+  refresh: (disk: string | null) => SaveConflict | null, copy: (readAfterCopy: ReadOriginal) => Promise<boolean>,
   overwrite: (reviewed: SaveConflict) => Promise<void>,
 ): Promise<void> {
   const dialog = toolDialog('处理保存冲突', true, true)
@@ -19,13 +21,31 @@ export function reviewSaveConflict(
   let reviewed = initial, resolved = false
   const close = dialog.footer.querySelector('button')!
   close.textContent = '稍后处理'
+  // Only this read can be cancelled. The copy must finish writing first, and
+  // a late result must never update the conflict or replace the editor buffer.
+  async function read(copied = false) {
+    const cancel = element('button', '取消读取')
+    const previous = dialog.status.textContent
+    dialog.status.textContent = copied ? '副本已保存，正在读取原文件… ' : '正在读取原文件… '
+    dialog.status.append(cancel)
+    const cancelled = new Promise<never>((_, reject) => {
+      cancel.onclick = () => reject(new Error(copied ? '副本已保存。已取消读取，当前草稿仍保留。' : '已取消读取，当前草稿仍保留。'))
+    })
+    const stop = () => cancel.click()
+    dialog.dialog.addEventListener('cancel', stop)
+    try { return await Promise.race([readOriginal(), cancelled]) }
+    finally {
+      dialog.dialog.removeEventListener('cancel', stop)
+      dialog.status.textContent = previous
+    }
+  }
   dialog.button('重新对比', async () => {
-    const latest = await refresh()
+    const latest = refresh(await read())
     if (latest) { reviewed = latest; display() }
     else { resolved = true; dialog.dialog.close() }
   })
   dialog.button('另存草稿副本…', async () => {
-    if (await copy()) { resolved = true; dialog.dialog.close() }
+    if (await copy(() => read(true))) { resolved = true; dialog.dialog.close() }
   })
   const replace = dialog.button('将草稿保存到原文件', async () => {
     try { await overwrite(reviewed); resolved = true; dialog.dialog.close() }

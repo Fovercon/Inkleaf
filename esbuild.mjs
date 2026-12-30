@@ -11,7 +11,7 @@ const common = { bundle: true, sourcemap: false, target: 'es2022', logLevel: 'in
 // main + preload: CJS for Electron
 await build({
   ...common,
-  entryPoints: { main: 'src/main/index.ts', preload: 'src/preload/index.ts' },
+  entryPoints: { main: 'src/main/index.ts', preload: 'src/preload/index.ts', libraryWorker: 'src/main/libraryWorker.ts' },
   outdir: OUT,
   format: 'cjs',
   platform: 'node',

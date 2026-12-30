@@ -1,3 +1,4 @@
+import { documentReader, type DocumentReader } from './document-reader'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { createHash } from 'node:crypto'
@@ -71,12 +72,12 @@ export class DocumentIndex {
   private files = new Set<string>()
   private persistTimer: ReturnType<typeof setTimeout> | null = null
   private writes: Promise<void> = Promise.resolve()
-  constructor(private cacheFile: string) {}
+  constructor(private cacheFile: string, private reader: DocumentReader = documentReader) {}
 
   private begin(root: string): number {
     this.clear()
     this.root = path.resolve(root)
-    this.rootReal = fs.realpath(this.root).catch(() => '')
+    this.rootReal = this.reader.realpath(this.root).catch(() => '')
     return this.generation
   }
 
@@ -92,10 +93,7 @@ export class DocumentIndex {
     const root = this.root, rootReal = this.rootReal
     if (!root || !within(root, p) || !extension.test(p)) return null
     try {
-      const [realRoot, realFile] = await Promise.all([rootReal, fs.realpath(p)])
-      if (!realRoot || !within(realRoot, realFile)) return null
-      const raw = await fs.readFile(p, 'utf8'), info = await fs.stat(p)
-      return info.isFile() ? { raw, mtime: info.mtimeMs, size: info.size } : null
+      return await this.reader.document({ file: p, realRoot: await rootReal })
     } catch { return null }
   }
 
