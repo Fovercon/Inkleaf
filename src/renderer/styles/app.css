@@ -1412,8 +1412,9 @@ body.welcome #statusbar { display: none; }
 /* ---------- focus & typewriter modes ---------- */
 body.focus-mode #preview.has-focus-block > * { opacity: 0.32; transition: opacity 0.25s ease; }
 body.focus-mode #preview.has-focus-block > .focus-active { opacity: 1; }
-body.focus-mode .cm-scroller .cm-line { opacity: 0.45; transition: opacity 0.2s ease; }
-body.focus-mode .cm-scroller .cm-activeLine { opacity: 1; }
+body.focus-mode #preview .focus-group > :not(.focus-active) { opacity: 0.32; }
+body.focus-mode .cm-focused .cm-scroller .cm-line { opacity: 0.45; transition: opacity 0.2s ease; }
+body.focus-mode .cm-focused .cm-scroller .cm-activeLine { opacity: 1; }
 /* In split mode a long editor animation would scroll the preview back after sync. */
 body.typewriter-mode #editor-pane.fill .cm-scroller { scroll-behavior: smooth; }
 

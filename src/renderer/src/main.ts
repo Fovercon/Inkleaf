@@ -1675,7 +1675,7 @@ async function boot() {
   editor.docNamesProvider = () => window.mdr.indexListNames()
   applyFocusModes()
   editor.setTypewriter(getState().typewriter)
-  setupFocusHighlight(previewScroll, preview)
+  setupFocusHighlight(previewScroll, preview, editor)
   setupEditorCallbacks()
   setupUpdater(() => serializeNavigation(saveAllDocuments))
   setupPreviewScroll()
