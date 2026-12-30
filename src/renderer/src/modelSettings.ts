@@ -94,8 +94,10 @@ export function modelSettings(d: ToolDialog, saved: ServiceSettings, changed?: (
     key.field.value = ''
     refreshCredential()
     d.status.classList.remove('error')
-    d.status.textContent = sameModelDestination(previous, saved) ? '已保存模型连接，划词翻译和 AI 问询将使用此配置。'
-      : '已更换模型服务。请重新选中文字或在问询侧栏引用全文。'
+    if (!saved.endpoint || !saved.model) d.status.textContent = '已保存设置，填写服务地址和模型名称后即可提问。'
+    else if (previous.endpoint && previous.model && !sameModelDestination(previous, saved)) {
+      d.status.textContent = '已更换模型服务。请重新选中文字或在问询侧栏引用全文。'
+    } else d.status.textContent = '已保存模型连接，划词翻译和 AI 问询将使用此配置。'
     window.dispatchEvent(new CustomEvent('inkleaf-services-changed', { detail: { section: 'model' } }))
     changed?.()
   }).className = 'model-save'

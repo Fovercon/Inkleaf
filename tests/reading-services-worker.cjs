@@ -122,11 +122,13 @@ app.whenReady().then(async () => {
       !document.querySelector('.ai-chat-panel :is(textarea, .model-source, .model-message), .selection-actions')`))
     assert.ok(await run(`['.model-chat-guide h2', '.ai-chat-panel .model-surface-header > strong'].every(selector =>
       getComputedStyle(document.querySelector(selector)).fontFamily === getComputedStyle(document.querySelector('#settings-heading')).fontFamily)`))
+    await until(`document.querySelector('.model-chat-guide .model-primary:enabled')`)
   }
   await askWithoutSelection()
-  await until(`document.querySelector('.ai-chat-panel .model-connection')?.textContent.includes('配置服务')`)
+  assert.match(await run(`document.querySelector('.ai-chat-panel .model-connection').textContent`), /尚未配置/)
+  assert.equal(await run(`document.querySelector('.model-chat-guide .model-primary')?.textContent`), '连接模型')
   await run(`(() => {
-    const button = [...document.querySelectorAll('.ai-chat-panel button')].find(b => b.textContent === '模型连接')
+    const button = document.querySelector('.model-chat-guide .model-primary')
     button.focus(); button.click()
   })()`)
   await until(`!!document.querySelector('dialog.model-settings[open]')`)
@@ -137,6 +139,11 @@ app.whenReady().then(async () => {
     document.activeElement.getAttribute('aria-expanded') === 'false'`))
   assert.equal(received.length, 0)
   check('unconfigured reader opens a local guide, links model settings and restores focus on Escape')
+  await require('./chat-setup-checks.cjs')({
+    run, until, check, click, close, askWithoutSelection, base, received, selectionPrompts, documentPrompts,
+    disconnect: () => save(cfg({ endpoint: '', model: '', plantumlUrl: '' })),
+    allowFullText(value) { approveDocument = value },
+  })
   await run(`__features.getState().collapsed.sidebar=true;__features.getState().collapsed.editor=true;__features.getState().collapsed.outline=true;document.dispatchEvent(new CustomEvent('mdr-test-command',{detail:{id:'toggle-outline'}}));document.dispatchEvent(new CustomEvent('mdr-test-command',{detail:{id:'toggle-outline'}}))`)
   const openReading = async () => {
     await run(`document.dispatchEvent(new CustomEvent('mdr-test-command',{detail:{id:'reading-settings'}}))`)

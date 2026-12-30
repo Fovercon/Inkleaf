@@ -27,7 +27,8 @@ function chatSurface(path: string, onClose: () => void, pane?: SourcePane) {
   node.tabIndex = -1
   const header = element('header', '', 'model-surface-header')
   header.append(element('strong', 'AI 问询'))
-  const info = element('p', '', 'model-connection'), off = modelConnectionLabel(info)
+  const info = element('p', '', 'model-connection')
+  let off: () => void, localDraft = false, seenDestination = false
   const close = (restoreFocus = false) => {
     if (!node.isConnected) return
     off()
@@ -38,8 +39,16 @@ function chatSurface(path: string, onClose: () => void, pane?: SourcePane) {
     restoreWorkspace(restoreFocus)
     if (restoreFocus) launcher.focus({ preventScroll: true })
   }
-  const show = (...content: HTMLElement[]) => {
-    button('模型连接', () => openServiceSettings('model'), header)
+  const show = (onConnection: (configured: boolean) => void, ...content: HTMLElement[]) => {
+    const settings = button('模型连接', () => openServiceSettings('model'), header)
+    settings.hidden = true
+    off = modelConnectionLabel(info, state => {
+      const configured = state === 'configured'
+      seenDestination ||= configured
+      localDraft = !seenDestination && state === 'missing'
+      settings.hidden = !configured
+      onConnection(configured)
+    })
     button('关闭', () => close(true), header)
     node.append(header, info, ...content)
     document.body.append(node)
@@ -48,7 +57,7 @@ function chatSurface(path: string, onClose: () => void, pane?: SourcePane) {
     restoreWorkspace = openChatWorkspace(path, pane)
   }
   const focus = () => (node.querySelector<HTMLTextAreaElement>('textarea:enabled') ?? node).focus({ preventScroll: true })
-  return { node, header, show, handle: { path, close, focus } }
+  return { node, header, show, handle: { path, close, focus, awaitingSetup: () => localDraft } }
 }
 
 /** Opening the guide neither reads the document nor starts a model session. */
@@ -57,17 +66,30 @@ export function modelChatGuide(ctx: DocumentToolsContext, path: string, onDocume
   const guide = element('div', '', 'model-chat-guide')
   guide.id = 'model-chat-guide'
   guide.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#i-chat"/></svg>'
-  guide.append(element('h2', '围绕文档提问'), element('p', '选中文字后点击「解释」或「总结」，也可以引用全文，输入自己的问题。'))
+  const intro = element('p')
+  guide.append(element('h2', '围绕文档提问'), intro)
   const actions = element('div', '', 'model-surface-actions')
   const status = element('p', '', 'model-status'); status.setAttribute('role', 'status')
-  button('引用全文', () => {
+  const cite = () => {
     if (!node.isConnected || ctx.path() !== path) return
     const text = documentReference(ctx, status)
     if (text) onDocument({ action: 'document', path, text, pane: chatPane })
-  }, actions).className = 'model-primary'
+  }
+  const primary = button('连接模型', () => openServiceSettings('model'), actions)
+  primary.className = 'model-primary'
+  primary.disabled = true
+  const preview = button('先看发送范围', cite, actions)
+  preview.hidden = true
   guide.append(actions, status)
   node.setAttribute('aria-describedby', guide.id)
-  show(guide, element('small', '全文可先预览，每次发送前都会请你确认。', 'model-disclosure'))
+  show(configured => {
+    intro.textContent = configured ? '选中文字后点击「解释」或「总结」，也可以引用全文，输入自己的问题。'
+      : '连接模型后即可提问。你也可以先在本机预览引用的全文，写下问题。'
+    primary.disabled = false
+    primary.textContent = configured ? '引用全文' : '连接模型'
+    primary.onclick = configured ? cite : () => openServiceSettings('model')
+    preview.hidden = configured
+  }, guide, element('small', '全文可先预览，每次发送前都会请你确认。', 'model-disclosure'))
   handle.focus()
   return handle
 }
@@ -121,19 +143,19 @@ export function modelChatPanel(ctx: DocumentToolsContext, source: ChatSource, on
   const insert = button('插入选文后', () => void apply(), tools)
   const hint = element('small', formatShortcut('CmdOrCtrl+Enter') + ' 发送')
   actions.append(hint)
-  const send = button('发送', () => void ask(), actions), stop = button('停止', () => { task.cancel(); status.textContent = '正在取消…' }, actions)
+  let configured: boolean | undefined
+  const send = button('连接模型', () => configured ? void ask() : openServiceSettings('model'), actions)
+  const stop = button('停止', () => { task.cancel(); status.textContent = '正在取消…' }, actions)
   send.className = 'model-primary'
-  send.setAttribute('aria-keyshortcuts', window.mdr.platform === 'darwin' ? 'Meta+Enter' : 'Control+Enter')
   const disclosure = element('small', selection ? '只发送选文和本次对话，图片需点击加载。' : '每次确认后都会发送全文和本次对话，包括文档属性与注释。', 'model-disclosure')
   composer.append(question, actions, status)
-  show(quote, messages, tools, composer, disclosure)
   const update = () => {
-    send.hidden = pending; stop.hidden = !pending; hint.hidden = pending
+    send.hidden = pending; stop.hidden = !pending; hint.hidden = pending || !configured
     tools.hidden = pending || !lastOutput
     insert.hidden = !selection?.applicable || !lastSuccess && !applying
     messages.setAttribute('aria-busy', String(pending))
     const busy = pending || applying || confirming
-    send.disabled = busy || !question.value.trim() || source.text.length > referenceLimit
+    send.disabled = busy || configured === undefined || (configured && (!question.value.trim() || source.text.length > referenceLimit))
     stop.disabled = !pending; copy.disabled = !lastOutput; insert.disabled = busy || !lastSuccess || !selection?.applicable; fresh.disabled = busy
     question.disabled = busy
   }
@@ -145,7 +167,7 @@ export function modelChatPanel(ctx: DocumentToolsContext, source: ChatSource, on
     finally { applying = false; if (!disposed) update() }
   }
   const ask = async () => {
-    if (disposed || confirming || pending || applying || !question.value.trim() || source.text.length > referenceLimit) return
+    if (!configured || disposed || confirming || pending || applying || !question.value.trim() || source.text.length > referenceLimit) return
     if (ctx.path() !== source.path) { handle.close(); return }
     const draft = question.value, prompt = draft.trim(), before = history.slice()
     const revision = consent.revision
@@ -226,10 +248,22 @@ export function modelChatPanel(ctx: DocumentToolsContext, source: ChatSource, on
       else { lastOutput = ''; body.textContent = message.includes('长度上限') ? message : '本次未收到回答。可以重试，问题已保留。' }
     } finally { pending = false; if (!disposed) update() }
   }
+  const initialRevision = consent.revision
+  const initialPrompt = question.value
+  show(ready => {
+    const first = configured === undefined
+    configured = ready
+    send.textContent = ready ? '发送' : '连接模型'
+    if (ready) send.setAttribute('aria-keyshortcuts', window.mdr.platform === 'darwin' ? 'Meta+Enter' : 'Control+Enter')
+    else send.removeAttribute('aria-keyshortcuts')
+    update()
+    // Only the original selection action can initiate a request. Finishing
+    // setup or changing a model must never submit a draft.
+    if (first && ready && selection && consent.revision === initialRevision && question.value === initialPrompt) void ask()
+  }, quote, messages, tools, composer, disclosure)
   question.oninput = update
   question.onkeydown = event => { if (!event.isComposing && (event.metaKey || event.ctrlKey) && event.key === 'Enter') { event.preventDefault(); void ask() } }
   if (source.text.length > referenceLimit) status.textContent = '选文超过 20000 字符，请缩小选择范围。'
   update(); question.focus()
-  if (selection && source.text.length <= referenceLimit) void ask()
   return handle
 }
