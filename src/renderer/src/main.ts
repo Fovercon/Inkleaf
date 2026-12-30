@@ -33,6 +33,7 @@ import { setupDocumentTabs } from './documentTabs'
 import { bootPlugins, onPluginStateChange, pluginSnapshot } from './pluginRuntime'
 import { openPluginCenter, setupPluginCenter } from './pluginCenter'
 import { registerModelPlugin } from './modelReader'
+import { chatPane, setupChatWorkspace } from './chatWorkspace'
 import { openServiceSettings } from './serviceSettings'
 import { registerDiagramPlugins } from './diagrams'
 import { registerCalloutPlugin } from './bundled-callout'
@@ -142,16 +143,26 @@ function sizePanes(widths = getState().widths) {
   const rightWidth = hidden.rightRail ? 0 : Math.max(0, ...right.map(panelWidth))
   const leftWidth = hidden.sidebar ? 0 : panelWidth(getPanel('sidebar')!)
   const split = !!runtime.currentFile && !hidden.editor && !hidden.preview
-  const fit = fitWorkspace(width, split, leftWidth, rightWidth, preferredRail)
+  // When asking alongside a split document, give each pane at least 360px
+  // of text after allowing for editor gutters, paper margins and scrollbars.
+  const readingMin = 368 + getState().readingPadding * 2
+  const writingMin = 432
+  const splitMin = readingMin + writingMin
+  const compact = !!chatPane && split && width < splitMin
+  const reserve = chatPane ? (split ? splitMin : Math.max(writingMin, readingMin)) : undefined
+  const fit = fitWorkspace(width, split, leftWidth, rightWidth, preferredRail, reserve)
   // Keep the previous width while a closing rail fades out of the flex row.
   if (fit.left) sidebar.style.width = fit.left + 'px'
   if (fit.right) rightRail.style.width = fit.right + 'px'
-  const previewReserve = Math.min(340, Math.ceil(fit.documentWidth / 2))
+  const keepBoth = !!chatPane && split && !compact
+  const previewReserve = keepBoth ? readingMin : Math.min(340, Math.ceil(fit.documentWidth / 2))
   const limit = Math.min(1400, fit.documentWidth - previewReserve)
   const editorWidth = Number.isFinite(widths.editor) ? Math.max(240, widths.editor) : 400
-  editorPane.style.width = hidden.preview && !hidden.editor ? '' : Math.min(editorWidth, limit) + 'px'
+  const editorOnly = hidden.preview || (compact && chatPane === 'editor')
+  editorPane.style.width = editorOnly ? '' : Math.min(keepBoth ? Math.max(writingMin, editorWidth) : editorWidth, limit) + 'px'
+  $('#resizer-editor').setAttribute('aria-valuemin', String(keepBoth ? writingMin : 240))
   $('#resizer-editor').setAttribute('aria-valuemax', String(limit))
-  return fit
+  return { ...fit, compact, railsFit: reserve === undefined || width >= reserve + 192 }
 }
 
 function applyLayout() {
@@ -160,12 +171,16 @@ function applyLayout() {
     window.dispatchEvent(new Event('inkleaf-document-changed'))
   }
   const s = getState()
-  const collapsed = (id: string) => !!s.collapsed[id]
+  document.body.classList.toggle('ai-chat-open', !!chatPane)
+  const fit = sizePanes()
+  const collapsed = (id: string) => !!s.collapsed[id] || (fit.compact && (id === 'editor' || id === 'preview') && id !== chatPane)
+  const switcher = $('#chat-pane-switch')
+  switcher.hidden = !fit.compact
+  if (fit.compact) switcher.textContent = chatPane === 'editor' ? '切到阅读' : '切到编辑'
   editorPane.classList.toggle('pane-collapsed', collapsed('editor'))
   $('#cursor-position').hidden = collapsed('editor')
   previewPane.classList.toggle('pane-collapsed', collapsed('preview'))
   updateLayoutMenu()
-  const fit = sizePanes()
   // Backlink refresh checks every ancestor for visibility. Reveal the rail
   // before its children so reopening it actually loads the current document.
   // An inert rail immediately gives up its tab stops, even mid-transition.
@@ -184,8 +199,8 @@ function applyLayout() {
   const immersive = s.layoutMode === 'immersive' && !!runtime.currentFile && collapsed('editor')
     && !collapsed('preview') && !fit.left && !fit.right && !document.body.classList.contains('ai-chat-open')
   setImmersive(immersive)
-  $('#right-rail-expand').hidden = !!fit.right || !runtime.currentFile || immersive
-  $('#sidebar-expand').hidden = !!fit.left || immersive
+  $('#right-rail-expand').hidden = !!fit.right || !runtime.currentFile || immersive || !fit.railsFit
+  $('#sidebar-expand').hidden = !!fit.left || immersive || !fit.railsFit
   // with the preview hidden the editor takes over the full area
   editorPane.classList.toggle('fill', collapsed('preview') && !collapsed('editor'))
   $('#resizer-editor').classList.toggle('pane-collapsed', collapsed('editor') || collapsed('preview'))
@@ -227,6 +242,10 @@ function showRecentLibraries() {
 }
 
 function togglePane(key: PaneKey) {
+  if ((key === 'editor' || key === 'preview') && !$('#chat-pane-switch').hidden) {
+    $('#chat-pane-switch').click()
+    return
+  }
   const s = getState()
   // never leave both editor and preview hidden
   if ((key === 'editor' || key === 'preview') && !s.collapsed[key]) {
@@ -1716,11 +1735,12 @@ async function boot() {
     void openFile(p)
   })
 
-  window.addEventListener('resize', applyLayout)
+  const reflowChat = () => positionPanes(() => keepReadingPosition(applyLayout))
+  setupChatWorkspace(editor, reflowChat)
+  window.addEventListener('resize', () => chatPane ? reflowChat() : applyLayout())
 
   positionPanes = setupSync(editor, previewScroll, () => {
-    const c = getState().collapsed
-    return !c.editor && !c.preview
+    return !editorPane.classList.contains('pane-collapsed') && !previewPane.classList.contains('pane-collapsed')
   })
 
   tree.onOpenFile = (p, newTab) => void openFile(p, { newTab })

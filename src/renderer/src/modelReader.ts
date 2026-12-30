@@ -10,6 +10,7 @@ import type { createModelSession } from './modelClient'
 import { automaticTranslation, openTranslationSettings } from './translationSettings'
 import { openPluginCenter } from './pluginCenter'
 import { runCommand } from './commands'
+import { isRestoredSelection } from './chatWorkspace'
 
 const TRANSLATE = 'bundled.translation', CHAT = 'bundled.ai-chat'
 const enabled = (id: string) => pluginSnapshot().some(p => p.id === id && p.state === 'active')
@@ -126,6 +127,7 @@ export function registerModelPlugin(ctx: DocumentToolsContext, clearEditorSelect
   }
   document.addEventListener('selectionchange', () => {
     const native = window.getSelection(), preview = document.getElementById('preview')
+    if (native && isRestoredSelection(native)) { clearTimeout(selectionTimer); return }
     if (native?.anchorNode && preview?.contains(native.anchorNode) && !dragging) { clearTimeout(selectionTimer); selectionTimer = setTimeout(() => readSelection(), 180) }
     else if (native?.isCollapsed) clearToolbar()
   })
