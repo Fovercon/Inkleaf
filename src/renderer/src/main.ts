@@ -49,7 +49,7 @@ import { setupReadingSettings, openReadingSettings, setupPreferenceFeedback } fr
 import { openDocumentTools } from './toolMenu'
 import { element } from './toolDialog'
 import { registerPanel, listPanels, getPanel, attachResizer, fitWorkspace, type PanelDef, type PanelSlot } from './panels'
-import { setupImmersiveReading } from './immersive'
+import { setupImmersiveReading, type ReadingOrigin } from './immersive'
 import { activateLayout, setupLayoutMenu, updateLayoutMenu } from './layoutModes'
 
 const $ = (s: string) => document.querySelector<HTMLElement>(s)!
@@ -71,11 +71,11 @@ const saveStateEl = $('#save-state')
 const emptyState = $('#empty-state')
 const fileTitle = $('#file-title')
 
-const setImmersive = setupImmersiveReading(previewScroll, () => {
-  activateLayout('reading')
-  applyWorkspaceMode()
-})
 const editor = new EditorPane()
+const { setImmersive, rememberOrigin } = setupImmersiveReading(previewScroll, editor, origin => {
+  activateLayout(origin?.mode ?? 'reading')
+  applyWorkspaceMode(origin)
+})
 const tree = new FileTree(treeHost)
 const tabs = new TabManager()
 tabs.onTabsChanged = () => {
@@ -120,13 +120,26 @@ function keepReadingPosition(change: () => void) {
   preserveReadingPosition(previewScroll, preview, change)
 }
 
-function applyWorkspaceMode() {
-  preferredRail = undefined
+const switchLayout: typeof activateLayout = (mode, override) => {
+  const origin = rememberOrigin(getState().layoutMode, mode, preferredRail)
+  activateLayout(mode, override)
+  applyWorkspaceMode()
+  // Entering a wider pane can reflow the page even without a user scroll.
+  if (origin) origin.readingTop = previewScroll.scrollTop
+}
+
+function applyWorkspaceMode(origin?: ReadingOrigin) {
+  preferredRail = origin?.rail
+  const resume = origin && origin.readingTop === previewScroll.scrollTop
   positionPanes(() => {
     keepReadingPosition(applyLayout)
     applyFocusModes()
-    editor.setTypewriter(getState().typewriter)
-  }, true)
+    editor.setTypewriter(getState().typewriter, !resume)
+    if (resume) {
+      previewScroll.scrollTop = origin.previewTop
+      if (editor.view) editor.view.scrollDOM.scrollTop = origin.editorTop
+    }
+  }, !resume)
 }
 
 // During a drag, use the same constraints as the final layout without
@@ -1241,7 +1254,7 @@ const documentTools: DocumentToolsContext = {
 function registerBuiltinCommands() {
   registerCommand({ id: 'reading-settings', title: '阅读排版：字体、行距、宽度与留白…', run: openReadingSettings })
   registerCommand({ id: 'recent-libraries', title: '最近书库与切换…', run: showRecentLibraries })
-  registerCommand({ id: 'workspace-layouts', title: '阅读与写作布局…', run: () => openLayouts(applyWorkspaceMode) })
+  registerCommand({ id: 'workspace-layouts', title: '阅读与写作布局…', run: () => openLayouts(switchLayout) })
   registerCommand({ id: 'edit-image', title: '图片尺寸与文字…', run: () => openMedia(documentTools, true), when: () => !!runtime.currentFile })
   registerCommand({ id: 'edit-link', title: '链接文字与地址…', run: () => openMedia(documentTools, false), when: () => !!runtime.currentFile })
   registerCommand({ id: 'insert-toc', title: '插入正文目录 [TOC]', run: async () => { const file=runtime.currentFile; if(!file)return; const text=editor.getContent(),sel=editor.sourceSelection(); await documentTools.edit(file,text,text.slice(0,sel.from)+'\n\n[TOC]\n\n'+text.slice(sel.to)) }, when: () => !!runtime.currentFile })
@@ -1412,7 +1425,7 @@ function setupToolbarNavigation() {
 
 function setupActions() {
   setupToolbarNavigation()
-  setupLayoutMenu(applyWorkspaceMode, () => openLayouts(applyWorkspaceMode))
+  setupLayoutMenu(switchLayout, () => openLayouts(switchLayout))
   $('#btn-toggle-backlink').onclick = () => togglePane('backlink')
   setupRailButtons('right-rail', showRightRail)
   setupRailButtons('sidebar', () => runCommand('toggle-sidebar'))

@@ -351,9 +351,9 @@ export class EditorPane {
   }
 
   /** typewriter scrolling: keep the cursor vertically centered after each edit */
-  setTypewriter(on: boolean) {
+  setTypewriter(on: boolean, recenter = true) {
     this.typewriter = on
-    if (on) this.centerCursor()
+    if (on && recenter) this.centerCursor()
   }
 
   /** 序列化当前编辑器状态（含撤销历史）——多标签切换保存用 */
