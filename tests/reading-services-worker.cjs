@@ -34,7 +34,7 @@ async function focusTestWindow() {
 }
 async function launch() {
   const booted = new Promise(resolve => ipcMain.once('app:renderer-ready', resolve))
-  window = new BrowserWindow({ show: false, width: 1600, height: 1000, webPreferences: { preload: path.join(temporary, 'preload.cjs'), sandbox: true, contextIsolation: true, backgroundThrottling: false } })
+  window = new BrowserWindow({ show: false, width: 1600, height: 1000, enableLargerThanScreen: true, webPreferences: { preload: path.join(temporary, 'preload.cjs'), sandbox: true, contextIsolation: true, backgroundThrottling: false } })
   window.webContents.on('console-message', (_e, level, message) => { if (level >= 2 && !message.includes('Electron Security Warning')) console.log('[renderer]', message) })
   window.webContents.session.protocol.interceptBufferProtocol('https',(_details,callback)=>{imageRequests++;callback({mimeType:'image/png',data:require('node:fs').readFileSync(path.join(process.cwd(),'build/inkleaf-icon.png'))})})
   await window.loadFile(path.join(temporary, 'index.html')); await booted
@@ -929,6 +929,7 @@ app.whenReady().then(async () => {
   assert.doesNotMatch(JSON.stringify(received.at(-1).body), /bold idea|for selection/)
   await closeChat()
   check('reading bar only uses an editor selection while the editor has focus')
+  await require('./chat-workspace-checks.cjs')({ window, run, until, edit, select, finishChat, closeChat, check, received })
   console.log(`${checks} reading / diagram / model UI checks passed`)
   await flushSessionWrites(); window.destroy(); server.closeAllConnections(); server.close(); secondServer.closeAllConnections(); secondServer.close(); app.exit(0)
 }).catch(error => { console.error(error); server?.closeAllConnections(); server?.close(); secondServer?.closeAllConnections(); secondServer?.close(); app.exit(1) })

@@ -1,6 +1,7 @@
 import { element } from './toolDialog'
 import { openServiceSettings } from './serviceSettings'
 import { createModelSession } from './modelClient'
+import { chatPane, openChatWorkspace, type SourcePane } from './chatWorkspace'
 import { applyModelResult, type ModelSelection } from './modelSelection'
 import { renderModelMarkdown } from './modelMarkdown'
 import { formatShortcut } from './platform'
@@ -10,7 +11,7 @@ import { sameModelDestination, type ConfirmedModel, type ModelMessage } from '..
 import '../styles/modelChat.css'
 
 const referenceLimit = 20000
-export type ChatSource = (ModelSelection & { action: 'explain' | 'summarize' }) | { action: 'document'; path: string; text: string }
+export type ChatSource = (ModelSelection & { action: 'explain' | 'summarize' }) | { action: 'document'; path: string; text: string; pane?: SourcePane }
 
 function documentReference(ctx: DocumentToolsContext, status: HTMLElement) {
   const text = ctx.content()
@@ -19,7 +20,8 @@ function documentReference(ctx: DocumentToolsContext, status: HTMLElement) {
   else return text
 }
 
-function chatSurface(path: string, onClose: () => void) {
+function chatSurface(path: string, onClose: () => void, pane?: SourcePane) {
+  let restoreWorkspace: (restore: boolean) => void
   const launcher = document.getElementById('btn-ai-reader')!
   const node = element('aside', '', 'ai-chat-panel'); node.id = 'ai-chat-panel'; node.setAttribute('aria-label', 'AI 问询侧栏')
   node.tabIndex = -1
@@ -32,9 +34,8 @@ function chatSurface(path: string, onClose: () => void) {
     node.remove()
     launcher.setAttribute('aria-expanded', 'false')
     launcher.removeAttribute('aria-controls')
-    document.body.classList.remove('ai-chat-open')
     onClose()
-    window.dispatchEvent(new Event('resize'))
+    restoreWorkspace(restoreFocus)
     if (restoreFocus) launcher.focus({ preventScroll: true })
   }
   const show = (...content: HTMLElement[]) => {
@@ -44,8 +45,7 @@ function chatSurface(path: string, onClose: () => void) {
     document.body.append(node)
     launcher.setAttribute('aria-expanded', 'true')
     launcher.setAttribute('aria-controls', node.id)
-    document.body.classList.add('ai-chat-open')
-    window.dispatchEvent(new Event('resize'))
+    restoreWorkspace = openChatWorkspace(path, pane)
   }
   const focus = () => (node.querySelector<HTMLTextAreaElement>('textarea:enabled') ?? node).focus({ preventScroll: true })
   return { node, header, show, handle: { path, close, focus } }
@@ -63,7 +63,7 @@ export function modelChatGuide(ctx: DocumentToolsContext, path: string, onDocume
   button('引用全文', () => {
     if (!node.isConnected || ctx.path() !== path) return
     const text = documentReference(ctx, status)
-    if (text) onDocument({ action: 'document', path, text })
+    if (text) onDocument({ action: 'document', path, text, pane: chatPane })
   }, actions).className = 'model-primary'
   guide.append(actions, status)
   node.setAttribute('aria-describedby', guide.id)
@@ -92,7 +92,7 @@ export function modelChatPanel(ctx: DocumentToolsContext, source: ChatSource, on
     task.dispose()
     clearTimeout(renderTimer)
     onClose()
-  })
+  }, source.pane)
   const quote = element('details', '', 'model-source')
   const showReference = () => {
     quote.replaceChildren(element('summary', `引用${selection ? '选文' : '全文'} · ${source.text.length} 字符 · ${filename}`), element('blockquote', source.text))
