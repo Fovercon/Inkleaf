@@ -1779,6 +1779,12 @@ async function boot() {
       }
       return p === oldPath ? newPath : null
     }
+    const remapped = remap(runtime.currentFile)
+    // rename synchronously redraws the tabs and persists the session.
+    if (remapped) {
+      runtime.currentFile = remapped
+      session.lastFile = remapped
+    }
     tabs.rename(oldPath, newPath, isDir)
     const folds = getState().foldedHeadingsByPath
     for (const [key, ids] of Object.entries(folds)) {
@@ -1787,14 +1793,9 @@ async function boot() {
       folds[target] = ids
       delete folds[key]
     }
-    const cur = runtime.currentFile
-    const remapped = remap(cur)
-    if (cur && remapped) {
-      runtime.currentFile = remapped
+    if (remapped) {
       outline.build(remapped)
       editor.setPath(remapped)
-      session.lastFile = remapped
-      persistSession()
       tree.markSelected(remapped)
       const name = remapped.split('/').pop() ?? remapped
       fileTitle.textContent = name

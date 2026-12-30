@@ -149,6 +149,83 @@ app.whenReady().then(async () => {
       await new Promise(r => setTimeout(r, 25))
     }
   })()`)
+  const tabLabels = window => run(window, `Array.from(document.querySelectorAll('.doc-tab'), tab => {
+    const dir = tab.querySelector('.tab-directory')
+    const close = tab.querySelector('.tab-close')
+    return {
+      name: tab.querySelector('.tab-name').textContent,
+      dir: dir?.textContent ?? '', visible: dir?.clientWidth > 0 && dir.scrollWidth <= dir.clientWidth &&
+        dir.getBoundingClientRect().right <= close.getBoundingClientRect().left && tab.scrollWidth <= tab.clientWidth,
+      label: tab.getAttribute('aria-label'), close: close.getAttribute('aria-label'),
+      title: tab.title || tab.dataset.tooltip, active: tab.getAttribute('aria-selected') === 'true' && tab.classList.contains('active'),
+      dirty: tab.classList.contains('dirty'),
+    }
+  })`)
+  const route = ROOT + '/步行路线.md', notes = ROOT + '/资料/步行路线.md'
+  await scenario('same-name-tabs-follow-move-rename-reorder-and-close',
+    { libraryRoot: ROOT, tabs: [route, notes, C], activeIndex: 2, lastFile: C }, async window => {
+      const labels = await tabLabels(window)
+      assert.deepEqual(labels.map(t => [t.name, t.dir, t.active]), [
+        ['步行路线.md', '根目录', false], ['步行路线.md', '资料', false], ['C.md', '', true],
+      ])
+      assert.deepEqual(labels.map(t => t.title), [route, notes, C])
+      for (const t of labels.slice(0, 2)) {
+        assert.ok(t.visible && t.label.includes(t.dir) && t.close.includes(t.dir))
+      }
+      await run(window, "document.querySelectorAll('.doc-tab')[1].click()"); await idle(window)
+      await type(window, 'LOCAL')
+      const edited = (await tabLabels(window))[1]
+      assert.ok(edited.active && edited.dirty && edited.visible)
+      assert.match(edited.label, /步行路线.md.*资料.*未保存/)
+      await run(window, 'window.__docRegression.saveAllDocuments()')
+      window.webContents.debugger.attach('1.3')
+      await window.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true })
+      await run(window, "document.querySelectorAll('.doc-tab')[1].focus()")
+      await until(async () => await run(window, "document.querySelector('#ink-button-tooltip:popover-open')?.textContent") === notes,
+        'full path on keyboard focus')
+      window.webContents.debugger.detach()
+      await run(window, `(() => {
+        const tab = document.querySelectorAll('.doc-tab')[1]
+        tab.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', shiftKey: true, bubbles: true }))
+      })()`)
+      await idle(window)
+      assert.deepEqual((await tabLabels(window)).map(t => t.dir), ['资料', '根目录', ''])
+      const moved = ROOT + '/归档/步行路线.md'
+      const mutate = async (method, src, dest) => {
+        await run(window, `window.__docRegression.tree.${method}(${JSON.stringify(src)},${JSON.stringify(dest)})`)
+        await idle(window)
+      }
+      await mutate('applyMove', notes, ROOT + '/归档')
+      assert.deepEqual((await tabLabels(window)).map(t => t.dir), ['归档', '根目录', ''])
+      assert.equal((await tabLabels(window))[0].active, true, 'moved tab stays selected')
+      await mutate('applyRename', moved, '另稿.md')
+      assert.deepEqual((await tabLabels(window)).map(t => [t.name, t.dir]), [['另稿.md', ''], ['步行路线.md', ''], ['C.md', '']])
+      assert.equal((await tabLabels(window))[0].active, true, 'renamed tab stays selected')
+      await mutate('applyRename', ROOT + '/归档/另稿.md', '步行路线.md')
+      assert.deepEqual((await tabLabels(window)).map(t => t.dir), ['归档', '根目录', ''])
+      await run(window, "document.querySelector('.tab-close').click()"); await idle(window)
+      const remaining = await tabLabels(window)
+      assert.deepEqual(remaining.map(t => t.label), ['步行路线.md', 'C.md'])
+      assert.doesNotMatch(remaining[0].close, /根目录/)
+    }, [[route, 'Root'], [notes, 'Notes']])
+  const repeated = '这是两篇共同标题很长而且容易混淆的步行路线.md'
+  const shared = '春季出游计划和沿途风光整理归档第'
+  const nested = ['北/资料', '南/资料', shared + '甲组/图片', shared + '乙组/图片']
+  const routes = nested.map(dir => ROOT + '/' + dir + '/' + repeated)
+  await scenario('same-name-tabs-keep-differences-in-narrow-window',
+    { libraryRoot: ROOT, tabs: routes, activeIndex: 0, lastFile: routes[0] }, async window => {
+      window.setContentSize(780, 540)
+      await until(() => run(window, 'window.innerWidth <= 780'), 'narrow viewport')
+      const labels = await tabLabels(window)
+      assert.deepEqual(labels.slice(0, 2).map(t => t.dir), ['北/资料', '南/资料'])
+      assert.match(labels[2].dir, /甲/)
+      assert.match(labels[3].dir, /乙/)
+      for (const [i, t] of labels.entries()) {
+        assert.ok(t.visible, 'truncated directory ' + t.dir)
+        assert.ok(t.label.includes(nested[i]) && t.label.includes(repeated))
+        assert.equal(t.title, routes[i])
+      }
+    }, routes.map(path => [path, '# Route']))
   await scenario('autosave-conflict-pauses-and-copy-protects-both-during-tab-switch', { libraryRoot: ROOT, lastFile: A }, async (window, context) => {
     await type(window, ' LOCAL')
     context.files.set(A, '# External')
