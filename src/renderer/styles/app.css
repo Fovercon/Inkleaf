@@ -1850,6 +1850,9 @@ body.typewriter-mode #editor-pane.fill .cm-scroller { scroll-behavior: smooth; }
 .pc-cmds { display: flex; gap: 6px; flex-wrap: wrap; }
 .pc-cmd { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--border); border-radius: 7px; min-height: 30px; padding: 4px 8px; color: var(--text); font: 12px/1.5 var(--font-ui); }
 .pc-cmd span { color: var(--control-accent-ink); }
+.pc-guide { margin: 0; padding-inline-start: 1.5em; font-size: 14px; line-height: 1.75; }
+.pc-guide li + li { margin-top: 12px; }
+.pc-guide blockquote { margin: 6px 0 0; padding: 6px 12px; border-inline-start: 3px solid var(--accent); background: var(--panel); user-select: text; }
 .pc-example { margin: 16px 0; padding-bottom: 16px; border-bottom: 1px solid var(--border); }
 .pc-example > div:first-child { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 #pc-detail-content .pc-example h3 { margin: 0; }
