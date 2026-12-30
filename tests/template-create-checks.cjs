@@ -1,0 +1,20 @@
+const assert = require('node:assert/strict')
+const path = require('node:path')
+const fs = require('node:fs/promises')
+
+module.exports = async ({ library, command, run, click, until, check }) => {
+  await command('templates')
+  const meeting = path.join(library,'十二月复盘.md')
+  await run(`document.querySelector('select[aria-label="选择模板"]').value='meeting';document.querySelector('select[aria-label="选择模板"]').dispatchEvent(new Event('change'));document.querySelector('input[aria-label="新文档路径（相对书库）"]').value='十二月复盘.md'`)
+  await click('据此新建文档')
+  await until('__knowledge.runtime.currentFile===' + JSON.stringify(meeting) + ' && document.querySelector("#preview h1")?.textContent==="十二月复盘"')
+  assert.match(await fs.readFile(meeting,'utf8'),/^# 十二月复盘\n\n日期：[\s\S]+## 议题/)
+  check('the meeting template expands the chosen filename and keeps the agenda')
+  await command('templates')
+  const custom = path.join(library,'自定义.v2.md')
+  await run(`document.querySelector('textarea[aria-label="模板内容"]').value='# 固定标题\\n\\n{{title}}';document.querySelector('input[aria-label="新文档路径（相对书库）"]').value='自定义.v2.md'`)
+  await click('据此新建文档')
+  await until('__knowledge.runtime.currentFile===' + JSON.stringify(custom) + ' && document.querySelector("#preview h1")?.textContent==="固定标题"')
+  assert.equal(await fs.readFile(custom,'utf8'),'# 固定标题\n\n自定义.v2')
+  check('custom template keeps the hand-written heading and expands the multi-dot filename')
+}

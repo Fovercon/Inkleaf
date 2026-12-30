@@ -151,9 +151,13 @@ export function registerIpc(reader: LibraryReader = libraryFiles) {
   indexService.initializeIndex(reader)
   let indexReady = Promise.resolve()
   const relationScans = new WeakMap<WebContents, AbortController>()
-  ipcMain.handle(CH.dialogOpenFolder, async () => {
+  ipcMain.handle(CH.dialogOpenFolder, async (_event, purpose?: 'library' | 'new-file') => {
     const r = await dialog.showOpenDialog({
-      title: '选择 Markdown 书库文件夹',
+      ...(purpose === 'new-file' ? {
+        title: '请选择保存这篇笔记的文件夹',
+        message: '请选择保存这篇笔记的文件夹。可以使用空文件夹，下一步为笔记命名。',
+        buttonLabel: '选择并继续',
+      } : { title: '选择 Markdown 书库文件夹' }),
       properties: ['openDirectory', 'createDirectory'],
     })
     return r.canceled ? null : r.filePaths[0]

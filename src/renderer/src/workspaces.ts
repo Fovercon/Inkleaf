@@ -42,7 +42,7 @@ export function libraryWorkspace(root: string): LibraryWorkspace | undefined {
   const inside = (p: string) => typeof p === 'string' && p.startsWith(root === '/' ? '/' : root + '/')
   return { tabs: value.tabs.filter(inside), activeIndex: value.activeIndex, expanded: value.expanded.filter(inside), home: value.home === true }
 }
-export function openLibraries(open: (root: string) => Promise<boolean>, choose: () => Promise<void>, onRemove?: () => void) {
+export function openLibraries(open: (root: string) => Promise<boolean>, choose: () => Promise<boolean>, onRemove?: () => void) {
   const d = toolPicker('最近书库')
   d.dialog.classList.add('recent-libraries')
   const dateFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' })

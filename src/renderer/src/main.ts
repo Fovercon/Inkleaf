@@ -4,7 +4,7 @@ import '../styles/codeBlockTools.css'
 import 'katex/dist/katex.min.css'
 
 import { getState, saveState, runtime, PaneKey, ThemePref } from './state'
-import { baseName, documentRoot, exportName } from './util'
+import { baseName, documentRoot, exportName, stripMdExt } from './util'
 import { recentDocuments, recentGroups, recentHistory } from './recentDocuments'
 import { renderHomeActivity } from './home'
 import { applyTheme, setTheme, onThemeChange, isDark } from './theme'
@@ -313,14 +313,16 @@ function persistSession() {
 }
 
 let libraryLoads = 0
-let choosingFolder = false
+let choosingFolder: 'library' | 'new-file' | null = null
 let choosingFile = false
 let libraryFailure: string | null = null
 
 function updateLibraryFeedback() {
-  const busy = libraryLoads > 0 || choosingFolder
+  const busy = libraryLoads > 0 || choosingFolder !== null
   const feedback = $('#library-feedback')
-  const message = libraryLoads > 0 ? '正在打开书库…' : choosingFolder ? '请选择书库文件夹…' : libraryFailure
+  const message = libraryLoads > 0 ? '正在打开书库…'
+    : choosingFolder === 'new-file' ? '请选择保存这篇笔记的文件夹。'
+    : choosingFolder ? '请选择书库文件夹…' : libraryFailure
   feedback.hidden = !message
   feedback.textContent = message ?? ''
   feedback.classList.toggle('loading', busy)
@@ -328,11 +330,12 @@ function updateLibraryFeedback() {
   document.body.classList.toggle('library-loading', busy)
   sidebar.setAttribute('aria-busy', String(libraryLoads > 0))
   $('#home-activity').inert = busy || choosingFile
-  for (const id of ['btn-open-folder', 'empty-open-folder', 'btn-open-file', 'empty-open-file', 'library-open-file', 'btn-new-file', 'library-new-file', 'library-switch', 'empty-switch-library', 'home-switch-library']) {
+  for (const id of ['btn-open-folder', 'empty-open-folder', 'btn-open-file', 'empty-open-file', 'library-open-file', 'btn-new-file', 'empty-new-file', 'library-new-file', 'library-switch', 'empty-switch-library', 'home-switch-library']) {
     const button = $('#' + id) as HTMLButtonElement
     button.disabled = busy || choosingFile
-    button.classList.toggle('is-loading', busy && (id === 'btn-open-folder' || id === 'empty-open-folder'))
-    button.setAttribute('aria-busy', String(busy && (id === 'btn-open-folder' || id === 'empty-open-folder')))
+    const loading = busy && (choosingFolder === 'new-file' ? id === 'empty-new-file' : id === 'btn-open-folder' || id === 'empty-open-folder')
+    button.classList.toggle('is-loading', loading)
+    button.setAttribute('aria-busy', String(loading))
   }
 }
 
@@ -425,18 +428,19 @@ async function openLibraryNow(root: string, options?: OpenLibraryOptions): Promi
   } finally { editor.setMutationLocked(false) }
 }
 
-async function openFolderAction() {
-  if (libraryLoads || choosingFolder || choosingFile) return
-  choosingFolder = true
+async function openFolderAction(purpose: 'library' | 'new-file' = 'library') {
+  if (libraryLoads || choosingFolder || choosingFile) return false
+  choosingFolder = purpose
   libraryFailure = null
   updateLibraryFeedback()
   try {
-    const root = await window.mdr.selectFolder()
-    if (root) await openLibrary(root)
+    const root = await window.mdr.selectFolder(purpose)
+    return root ? await openLibrary(root, { deferActivation: purpose === 'new-file' }) : false
   } catch (error) {
     console.error('Selecting library failed', error)
     libraryFailure = '无法选择书库，请重试。'
-  } finally { choosingFolder = false; updateLibraryFeedback() }
+    return false
+  } finally { choosingFolder = null; updateLibraryFeedback() }
 }
 
 async function openFileAction() {
@@ -824,17 +828,32 @@ async function removeDeletedDocuments(path: string, directory = false, keepDirty
 }
 
 async function newFileAction(dirOverride?: string) {
-  if (!runtime.libraryRoot) {
-    await openFolderAction()
-    if (!runtime.libraryRoot) return
+  if (libraryLoads || choosingFolder || choosingFile) return
+  if (!runtime.libraryRoot && !await openFolderAction('new-file')) {
+    if (document.activeElement === document.body) $('#empty-new-file').focus()
+    return
   }
+  if (!runtime.libraryRoot) return
   const dir = dirOverride ?? tree.currentDir(runtime.libraryRoot)
   if (!dir) return
+  choosingFile = true
+  updateLibraryFeedback()
+  try { await createNewFile(dir) }
+  catch (error) { showDocumentError('无法新建文件', error) }
+  finally {
+    choosingFile = false
+    updateLibraryFeedback()
+    if (!runtime.currentFile && document.activeElement === document.body) $('#library-new-file').focus()
+  }
+}
+
+async function createNewFile(dir: string) {
   const p = await window.mdr.saveNewFile(dir, '未命名.md')
   if (!p) return
-  await window.mdr.writeFile(p, '# 未命名\n\n')
+  const conflict = await window.mdr.writeFile(p, `# ${stripMdExt(p)}\n\n`, null)
+  if (conflict) throw new Error('该位置已有文件，请选择新的文件名')
   await tree.refresh()
-  void openFile(p)
+  await openFile(p)
 }
 
 // ---------------- breadcrumb / recent / back-to-top ----------------
@@ -1439,6 +1458,7 @@ function setupActions() {
   $('#btn-open-file').addEventListener('click', () => runCommand('open-file'))
   $('#btn-home').addEventListener('click', () => runCommand('go-home'))
   $('#btn-new-file').addEventListener('click', () => runCommand('new-file'))
+  $('#empty-new-file').addEventListener('click', () => runCommand('new-file'))
   $('#empty-open-folder').addEventListener('click', () => runCommand('open-folder'))
   $('#empty-open-file').addEventListener('click', () => runCommand('open-file'))
   $('#library-open-file').addEventListener('click', () => runCommand('open-file'))

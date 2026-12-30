@@ -17,7 +17,7 @@ const hooks = [
   'const regressionScrollToLine = editor.scrollToLine.bind(editor)',
   'editor.scrollToLine = line => { regressionJumpLine = line; regressionScrollToLine(line) }',
   'Object.assign(window, { __docRegression: {',
-  '  openFile, closeTabUi, closeLibrary, saveAllDocuments, tree, editor, tabs, runtime,',
+  '  openFile, newFileAction, closeTabUi, closeLibrary, saveAllDocuments, tree, editor, tabs, runtime,',
   '  waitIdle: async () => { await navigation; await sessionSave },',
   '  undo: () => regressionUndo(editor.view),',
   '  snapshot: () => ({ activePath: tabs.activePath, activeIndex: tabs.activeIndex, paths: tabs.paths(),',
