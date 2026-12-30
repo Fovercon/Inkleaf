@@ -226,6 +226,15 @@ async function createWindow() {
           || app.commandLine.hasSwitch('no-sandbox') || app.commandLine.hasSwitch('disable-setuid-sandbox')) {
           throw new Error('Platform shortcuts, isolated preload or sandbox startup failed')
         }
+        const menus = Menu.getApplicationMenu()?.items
+        const menuItems = (name: string) => menus?.find(item => item.label === name)?.submenu?.items ?? []
+        const edits = menuItems('编辑')
+        if (!menuItems('文件').some(item => item.accelerator === 'CmdOrCtrl+O')
+          || !menuItems('窗口').some(item => item.role === 'minimize' && item.label === '最小化')
+          || !Object.entries({ undo: '撤销', redo: '重做', cut: '剪切', copy: '复制', paste: '粘贴', selectAll: '全选' })
+            .every(([role, label]) => edits.some(item => item.role?.toLowerCase() === role.toLowerCase() && item.label === label))) {
+          throw new Error('Localized native menu commands or shortcuts missing')
+        }
         if (process.platform === 'linux' && app.isPackaged) {
           const kind = process.env.APPIMAGE ? 'appimage' : 'deb'
           const actualKind = await win.webContents.executeJavaScript('window.mdr.getUpdateState().then(state => state.installationKind)')
@@ -1105,15 +1114,31 @@ function buildMenu() {
   const send = (action: string) =>
     BrowserWindow.getAllWindows().forEach((w) => w.webContents.send('menu', action))
 
+  // Keep native roles so the focused view and platform still govern shortcuts.
+  const mac = process.platform === 'darwin'
+  const macTextMenus: Electron.MenuItemConstructorOptions[] = [
+    { type: 'separator' },
+    { label: '替换', submenu: [
+      { role: 'showSubstitutions', label: '显示替换' },
+      { type: 'separator' },
+      { role: 'toggleSmartQuotes', label: '智能引号' },
+      { role: 'toggleSmartDashes', label: '智能破折号' },
+      { role: 'toggleTextReplacement', label: '文本替换' },
+    ] },
+    { label: '语音', submenu: [
+      { role: 'startSpeaking', label: '开始朗读' },
+      { role: 'stopSpeaking', label: '停止朗读' },
+    ] },
+  ]
   const template: Electron.MenuItemConstructorOptions[] = [
     process.platform === 'darwin' ? { role: 'appMenu', submenu: [
-      { role: 'about' },
+      { role: 'about', label: '关于墨页 · Inkleaf' },
       { label: '检查更新…', click: () => send('check-updates') },
       { type: 'separator' },
-      { role: 'services' },
+      { role: 'services', label: '服务' },
       { type: 'separator' },
-      { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' },
-      { type: 'separator' }, { role: 'quit' },
+      { role: 'hide', label: '隐藏墨页' }, { role: 'hideOthers', label: '隐藏其他' }, { role: 'unhide', label: '全部显示' },
+      { type: 'separator' }, { role: 'quit', label: '退出墨页' },
     ] } : { label: 'Inkleaf', submenu: [
       { role: 'about', label: '关于墨页 · Inkleaf' },
       { label: '检查更新…', click: () => send('check-updates') },
@@ -1121,7 +1146,7 @@ function buildMenu() {
       { role: 'quit', label: '退出' },
     ] },
     {
-      role: 'fileMenu',
+      role: 'fileMenu', label: '文件',
       submenu: [
         { label: '打开文件…', accelerator: 'CmdOrCtrl+O', click: () => send('open-file') },
         { label: '打开文件夹…', accelerator: 'CmdOrCtrl+Shift+O', click: () => send('open-folder') },
@@ -1145,8 +1170,14 @@ function buildMenu() {
         { role: 'close', label: '关闭窗口' },
       ],
     },
-    // native edit menu supplies Cmd+C/V/X/Z/A to the editor
-    { role: 'editMenu' },
+    { role: 'editMenu', label: '编辑', submenu: [
+      { role: 'undo', label: '撤销' }, { role: 'redo', label: '重做' },
+      { type: 'separator' },
+      { role: 'cut', label: '剪切' }, { role: 'copy', label: '复制' }, { role: 'paste', label: '粘贴' },
+      ...(mac ? [{ role: 'pasteAndMatchStyle' as const, label: '粘贴并匹配样式' }] : []),
+      { role: 'delete', label: '删除' }, { role: 'selectAll', label: '全选' },
+      ...(mac ? macTextMenus : []),
+    ] },
     {
       label: '格式',
       submenu: [
@@ -1182,7 +1213,11 @@ function buildMenu() {
         { role: 'toggleDevTools', label: '开发者工具' },
       ],
     },
-    { role: 'windowMenu' },
+    { role: 'windowMenu', label: '窗口', submenu: [
+      { role: 'minimize', label: '最小化' }, { role: 'zoom', label: '缩放' },
+      { type: 'separator' },
+      mac ? { role: 'front', label: '前置全部窗口' } : { role: 'close', label: '关闭窗口' },
+    ] },
   ]
   Menu.setApplicationMenu(Menu.buildFromTemplate(template))
 }

@@ -19,12 +19,61 @@ module.exports = async function checkExports({ run, until, click, edit, save, cf
   ipcMain.removeHandler('shell:reveal')
   ipcMain.handle('shell:reveal', () => {})
   const exportFile = (kind, target) => run(`__features.exportTo(${JSON.stringify(kind)}, ${JSON.stringify(target)})`)
+  // Read the actual print window before Chromium compresses the page content.
+  const inspectPdf = async (target, inspect) => {
+    let printed
+    app.once('browser-window-created', (_event, printWindow) => {
+      printWindow.webContents.once('did-finish-load', () => {
+        printed = printWindow.webContents.executeJavaScript(`(${inspect})(document)`)
+      })
+    })
+    await exportFile('pdf', target)
+    return printed
+  }
   const target = name => path.join(temporary, name)
   const source = label => '\n\n```plantuml\n@startuml\nAlice -> Bob: ' + label + '\n@enduml\n```\n'
   const hasErrorDialog = "document.querySelector('dialog[open] h2')?.textContent === '导出图表'"
   await new Promise(resolve => service.listen(0, '127.0.0.1', resolve))
   try {
     await save(cfg({ plantumlUrl: 'http://127.0.0.1:' + service.address().port }))
+    const missing = '![尚未补拍](资料/待补.png)'
+    const wiki = '参考 [[Note#路线|步行路线]]。'
+    const external = 'https://example.invalid/walk'
+    const inspectPreview = doc => {
+      const preview = doc.querySelector('#preview')
+      return {
+        text: preview.textContent.trim(),
+        links: [...preview.querySelectorAll('a')].map(a => a.getAttribute('href')),
+        diagnostics: preview.querySelectorAll('[data-wikilink], [data-wikilink-path], [data-image-error], .image-error-path').length,
+      }
+    }
+    for (const [id, markdown, text] of [
+      ['missing', missing, '尚未补拍'],
+      ['wiki', wiki, '参考 步行路线。'],
+      ['both', wiki + '\n\n' + missing + '\n\n`/Users/author/example.md` [地图](' + external + ')', '参考 步行路线。 尚未补拍 /Users/author/example.md 地图'],
+    ]) {
+      await edit(markdown)
+      if (id !== 'missing') await until(`document.querySelector('#preview [data-wikilink]')?.dataset.wikilinkPath === ${JSON.stringify(file)}`)
+      if (id !== 'wiki') await until(`document.querySelector('#preview .image-error-path')?.textContent.includes('待补.png')`)
+      const before = await run(`document.querySelector('#preview').innerHTML`)
+      assert.ok(before.includes(path.dirname(file)))
+      const htmlPath = target(id + '.html'), pdfPath = target(id + '.pdf')
+      await exportFile('html', htmlPath)
+      const html = await fs.readFile(htmlPath, 'utf8')
+      assert.ok(!html.includes(path.dirname(file)), id + ' leaked a library path in HTML')
+      const standalone = await run(`(${inspectPreview})(new DOMParser().parseFromString(${JSON.stringify(html)}, 'text/html'))`)
+      const printed = await inspectPdf(pdfPath, inspectPreview)
+      assert.deepEqual(printed, standalone)
+      assert.equal(standalone.text.replace(/\s+/g, ' '), text)
+      assert.equal(standalone.diagnostics, 0)
+      assert.deepEqual(standalone.links, id === 'both' ? [external] : [])
+      const pdf = (await fs.readFile(pdfPath)).toString('latin1')
+      assert.ok(!pdf.includes(path.dirname(file)))
+      if (id === 'both') assert.ok(pdf.includes(external))
+      assert.equal(await run(`document.querySelector('#preview').innerHTML`), before)
+      assert.equal(await run('__features.editor.getContent()'), markdown)
+    }
+    check('HTML and print preserve aliases, alt text, authored paths and external links without library diagnostics')
     const snippet = '  const msg = "<中文 & text>";  \n\tconsole.log(msg)\n\n'
     const sample = '~~~js extra\n' + snippet + '~~~\n\n'
     const inspectCode = doc => ({
@@ -82,15 +131,7 @@ module.exports = async function checkExports({ run, until, click, edit, save, cf
       })()`)
       assert.deepEqual(result, { wheelEnabled: true, atEnd: true, diagrams: 1, placeholders: 0 })
     } finally { page.destroy() }
-    // Inspect the actual print window, not a substring of the compressed PDF.
-    let printed
-    app.once('browser-window-created', (_event, printWindow) => {
-      printWindow.webContents.once('did-finish-load', () => {
-        printed = printWindow.webContents.executeJavaScript(`(${inspectCode})(document)`)
-      })
-    })
-    await exportFile('pdf', pdfPath)
-    assert.deepEqual(await printed, cleanCode)
+    assert.deepEqual(await inspectPdf(pdfPath, inspectCode), cleanCode)
     assert.equal(await run('document.querySelectorAll("#preview .ink-code-tools").length'), 1)
     const pdf = (await fs.readFile(pdfPath)).toString('latin1')
     assert.ok((pdf.match(/\/Type\s*\/Page\b/g) || []).length > 1, 'long PDF must paginate')

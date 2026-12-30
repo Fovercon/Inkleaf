@@ -136,6 +136,7 @@
       <div id="day-papers"><span class="period">日间</span></div>
       <div id="night-papers"><span class="period">夜间</span></div>
     </div>
+    <div id="saved-paper" role="status"></div>
   </section>
   <section class="appearance-section" aria-labelledby="accent-label">
     <h3 id="accent-label">落款点缀</h3>
@@ -190,12 +191,13 @@
       <span id="library-count" hidden></span>
       <button id="sidebar-collapse" class="rail-toggle" title="收起书库栏 (⌘\)" data-shortcut="CmdOrCtrl+\" aria-label="收起书库栏" aria-controls="sidebar"><svg class="icon" aria-hidden="true"><use href="#i-left"/></svg></button>
     </div>
+    <div id="library-watch-warning" role="status" hidden>书库监听受限，外部改动可能延迟显示。重新打开书库可刷新。</div>
     <div class="sidebar-tabs" role="group" aria-label="书库视图">
       <button id="tab-files" class="stab active">全部文件</button>
       <button id="tab-recent" class="stab" aria-controls="recent-list">最近打开</button>
       <button id="tab-tags" class="stab">标签</button>
     </div>
-    <div id="tree-filter"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><input id="tree-filter-input" aria-label="过滤书库文件" type="search" placeholder="查找文件…" /></div>
+    <div id="tree-filter"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><input id="tree-filter-input" aria-label="按文件名筛选" type="search" placeholder="按文件名筛选…" /></div>
     <div id="file-tree"></div>
     <div id="recent-list" role="group" aria-labelledby="tab-recent"></div>
     <div id="tag-list"></div>
@@ -232,14 +234,28 @@
     <div id="document-bar">
       <button id="sidebar-expand" class="rail-toggle" title="展开书库栏 (⌘\)" data-shortcut="CmdOrCtrl+\" aria-label="展开书库栏" aria-controls="sidebar" hidden><svg class="icon" aria-hidden="true"><use href="#i-right"/></svg></button>
       <div id="tabbar" role="tablist" aria-label="打开的文档"></div>
+      <button id="chat-pane-switch" aria-controls="editor-pane preview-pane" hidden></button>
       <button id="right-rail-expand" class="rail-toggle" aria-label="展开右栏" title="展开大纲与反向链接栏" aria-controls="right-panes" hidden><svg class="icon" aria-hidden="true"><use href="#i-left"/></svg></button>
     </div>
     <div id="doc-body">
       <section id="editor-pane" aria-label="Markdown 编辑器"><div class="pane-heading"><span>编辑</span><small>MARKDOWN</small></div><div id="editor-host"></div></section>
       <div class="resizer" id="resizer-editor" role="separator" aria-orientation="vertical" aria-controls="editor-pane" aria-label="编辑区宽度" tabindex="0"></div>
   <section id="preview-pane" aria-label="阅读预览">
-    <div class="pane-heading"><span>阅读</span><nav id="breadcrumb" aria-label="文档所在目录"></nav><button id="btn-ai-reader" title="AI 问询：解释选文或打开侧栏引用全文" aria-label="AI 问询" class="tb"><svg class="icon"><use href="#i-chat"/></svg>问询</button></div>
+    <div class="pane-heading">
+      <span>阅读</span><nav id="breadcrumb" aria-label="文档所在目录"></nav>
+      <button id="btn-reading-find" class="tb" title="在当前文档中查找" data-shortcut="CmdOrCtrl+F" aria-label="在当前文档中查找" aria-controls="reading-find" aria-expanded="false"><svg class="icon"><use href="#i-search"/></svg></button>
+      <button id="btn-ai-reader" title="AI 问询：解释选文或打开侧栏引用全文" aria-label="AI 问询" class="tb"><svg class="icon"><use href="#i-chat"/></svg>问询</button>
+    </div>
     <div id="preview-scroll"><div id="preview" class="md-preview"></div></div>
+    <div id="reading-find" role="search" aria-label="在当前文档中查找" hidden>
+      <input id="reading-find-input" role="searchbox" placeholder="在当前文档中查找" aria-label="在当前文档中查找" aria-describedby="reading-find-count" autocomplete="off" spellcheck="false">
+      <span id="reading-find-count" role="status" aria-live="polite"></span>
+      <div class="reading-find-actions">
+        <button id="reading-find-prev" class="tb" title="上一个匹配 (Shift+Enter)" aria-label="上一个匹配" disabled><svg class="icon"><use href="#i-up"/></svg></button>
+        <button id="reading-find-next" class="tb" title="下一个匹配 (Enter)" aria-label="下一个匹配" disabled><svg class="icon"><use href="#i-up"/></svg></button>
+        <button id="reading-find-close" class="tb" title="关闭查找 (Esc)" aria-label="关闭查找">×</button>
+      </div>
+    </div>
     <button id="back-top" title="返回顶部" aria-label="返回顶部"><svg class="icon"><use href="#i-up"/></svg></button>
   </section>
     </div>
@@ -263,9 +279,10 @@
       <svg class="empty-icon" aria-hidden="true"><use href="#i-brand"/></svg>
       <h1>墨页<span>Inkleaf</span></h1>
     </div>
-    <p class="empty-description">打开一个文件夹作为书库，或将 Markdown 文件拖到这里。</p>
+    <p id="empty-description" class="empty-description">新建笔记时，先选一个文件夹作为书库。也可以直接拖入 Markdown 文件。</p>
     <div class="empty-actions">
-      <button id="empty-open-folder" class="primary"><svg class="icon"><use href="#i-folder"/></svg>打开书库<kbd data-shortcut="CmdOrCtrl+Shift+O">⇧⌘O</kbd></button>
+      <button id="empty-new-file" class="primary" aria-describedby="empty-description"><svg class="icon"><use href="#i-plus"/></svg>新建一页<kbd data-shortcut="CmdOrCtrl+N">⌘N</kbd></button>
+      <button id="empty-open-folder"><svg class="icon"><use href="#i-folder"/></svg>打开书库<kbd data-shortcut="CmdOrCtrl+Shift+O">⇧⌘O</kbd></button>
       <button id="empty-open-file"><svg class="icon"><use href="#i-file"/></svg>打开文件<kbd data-shortcut="CmdOrCtrl+O">⌘O</kbd></button>
       <button id="empty-switch-library" hidden>管理书库</button>
     </div>

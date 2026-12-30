@@ -11,7 +11,8 @@ import { renderGraphvizExample } from './diagrams'
 const STATE_LABEL: Record<PluginSnapshot['state'], string> = { registered: '待启用', activating: '启用中', active: '运行中', disabled: '已停用', error: '出错' }
 const PERMISSION_LABEL: Record<string, string> = { commands: '提供命令', render: '处理文档预览', model: '使用共用模型连接' }
 type View = 'installed' | 'discover' | 'updates'
-type DetailTab = 'about' | 'examples' | 'versions'
+const detailLabels = { about: '介绍', examples: '使用示例', versions: '版本记录' }
+type DetailTab = keyof typeof detailLabels
 let subscribed = false, busy = false
 let returnFocus: HTMLElement | null = null
 let view: View = 'installed', selected = '', tab: DetailTab = 'about'
@@ -25,7 +26,7 @@ const exampleMd = new MarkdownIt({ html: false }).use(calloutMarkdown)
 function details(raw: PluginDetails): PluginDetails {
   const result: PluginDetails = {}
   for (const key of ['description', 'author', 'category', 'usage', 'minAppVersion'] as const) if (typeof raw[key] === 'string') result[key] = raw[key].slice(0, 12000)
-  if (Array.isArray(raw.examples)) result.examples = raw.examples.filter(x => x && typeof x.title === 'string' && typeof x.markdown === 'string').slice(0, 64)
+  if (Array.isArray(raw.examples)) result.examples = raw.examples.filter(x => x && typeof x.title === 'string' && typeof x.markdown === 'string' && x.markdown.trim()).slice(0, 64)
   if (Array.isArray(raw.changelog)) result.changelog = raw.changelog.filter(x => x && typeof x.version === 'string' && typeof x.notes === 'string').slice(0, 64)
   return result
 }
@@ -201,6 +202,30 @@ async function installCatalog(id: string) {
   if (!c || c.bundled) return
   return action('正在准备插件，请确认版本与权限…', async () => finishInstall(await window.mdr.pluginsInstallCatalog(id, c.version), !!installed(id)))
 }
+
+const chatExample = `<h3>用 AI 解释一句话</h3>
+  <p>查看本示例不会启用插件、修改文档或发送内容。</p>
+  <ol class="pc-guide">
+    <li>启用「AI 问询」。在「设置」→「模型连接」填写模型 API 根地址和模型名称，按需填写 API Key，点击「保存设置」。</li>
+    <li>若开着「选中即译」，先关闭它，避免自动翻译。在练习文档中输入并选中下面这句话。<blockquote>光合作用将光能转化为化学能。</blockquote></li>
+    <li><strong>选文和问题会发给你配置的模型服务。</strong>点击选文旁的「解释」。本窗口首次发送选文或更换服务、模型后，需确认「发送选文」。之后使用同一连接，点击「解释」会直接发送。</li>
+    <li>在「AI 问询」侧栏展开「引用选文」核对原句，在下方查看模型的回复。</li>
+  </ol>
+  <p class="pc-meta">如果改用「引用全文」，每次发送前都需确认，包括追问。</p>`
+
+function syntaxExamples(examples: NonNullable<PluginDetails['examples']>) {
+  return examples.map((x, index) => {
+    const markdown = x.markdown.slice(0, 12000)
+    const preview = DOMPurify.sanitize(exampleMd.render(markdown), {
+      ADD_ATTR: ['data-callout-title'], FORBID_TAGS: ['img', 'iframe', 'video', 'audio', 'source', 'style']
+    })
+    return `<article class="pc-example">
+      <div><h3>${e(x.title)}</h3><button class="pc-btn" data-copy="${index}">复制写法</button></div>
+      <pre><code>${e(markdown)}</code></pre>
+      <div class="pc-example-preview md-preview">${preview}</div></article>`
+  }).join('')
+}
+
 function renderDetail() {
   const host = document.getElementById('pc-detail')!
   const oldScroll = host.dataset.id === selected ? host.scrollTop : 0
@@ -213,6 +238,11 @@ function renderDetail() {
   // Never describe an installed older version as if it already has catalog-only features.
   const d = details(p && p.version !== c?.version ? p : { ...c, ...p, description: p?.description || c?.description })
   const examples = d.examples ?? []
+  const guide = p?.bundled && p.id === 'bundled.ai-chat' ? chatExample : ''
+  const tabs: DetailTab[] = ['about']
+  if (guide || examples.length) tabs.push('examples')
+  tabs.push('versions')
+  if (!tabs.includes(tab)) tab = 'about'
   const versions = [...new Map([...(p && update(p) ? details(c!).changelog ?? [] : []), ...(d.changelog ?? [])].map(item => [item.version, item])).values()]
   host.dataset.id = info.id
   const newer = p && update(p)
@@ -231,6 +261,11 @@ function renderDetail() {
     ${commands}<h3>插件权限</h3><ul class="pc-permissions">${permissions}</ul>
     <p class="pc-meta">插件标识 · ${e(info.id)}</p>
     ${p && !info.bundled ? `<div class="pc-maintenance"><button class="pc-btn" data-action="reload" ${lock}>重新加载</button><button class="pc-btn" id="pc-local-update" ${lock}>从文件夹更新…</button><button class="pc-btn danger" data-action="uninstall" ${lock}>卸载</button></div>` : ''}`
+  let content = about
+  if (tab === 'examples') content = guide || syntaxExamples(examples)
+  if (tab === 'versions') content = versions.length
+    ? versions.map(v => `<article class="pc-version"><h3>v${e(v.version)}</h3><p>${e(v.notes)}</p></article>`).join('')
+    : '<p class="pc-empty">作者尚未提供版本记录。</p>'
   host.innerHTML = `<button id="pc-back" class="pc-btn"><svg class="icon" aria-hidden="true"><use href="#i-left"/></svg>返回插件列表</button>
     <div class="pc-detail-head"><p class="pc-meta">${metadata}</p><h2>${e(info.name)}</h2><p class="pc-lead">${e(d.description ?? '')}</p>
     <div class="pc-detail-actions">${p ? `<button class="pc-btn${running || newer ? '' : ' primary'}" data-action="toggle" ${lock}>${toggleLabel}</button><span class="pc-state ${p.state}">${STATE_LABEL[p.state]}</span>` : ''}
@@ -239,8 +274,8 @@ function renderDetail() {
     ${info.bundled && newer ? `<p class="pc-update-badge">v${e(newer.version)} 随新版墨页提供。</p>` : ''}
     ${p && !c && !p.bundled ? '<p class="pc-meta">此插件未收录在官方目录，可从文件夹更新。</p>' : ''}
     ${d.minAppVersion ? `<p class="pc-meta">需要墨页 ${e(d.minAppVersion)} 或更新版本</p>` : ''}</div>
-    <div class="pc-detail-tabs" role="tablist" aria-label="插件详情栏目">${([['about', '介绍'], ['examples', '使用示例'], ['versions', '版本记录']] as const).map(([key, label]) => `<button id="pc-tab-${key}" role="tab" aria-selected="${tab === key}" aria-controls="pc-detail-content" tabindex="${tab === key ? 0 : -1}" data-tab="${key}">${label}</button>`).join('')}</div>
-    <div id="pc-detail-content" role="tabpanel" aria-labelledby="pc-tab-${tab}">${tab === 'about' ? about : tab === 'versions' ? versions.length ? versions.map(v => `<article class="pc-version"><h3>v${e(v.version)}</h3><p>${e(v.notes)}</p></article>`).join('') : '<p class="pc-empty">作者尚未提供版本记录。</p>' : examples.length ? examples.map((x, index) => `<article class="pc-example"><div><h3>${e(x.title)}</h3><button class="pc-btn" data-copy="${index}">复制写法</button></div><pre><code>${e(x.markdown.slice(0, 12000))}</code></pre><div class="pc-example-preview md-preview">${DOMPurify.sanitize(exampleMd.render(x.markdown.slice(0, 12000)), { ADD_ATTR: ['data-callout-title'], FORBID_TAGS: ['img', 'iframe', 'video', 'audio', 'source', 'style'] })}</div></article>`).join('') : '<p class="pc-empty">此插件无需特殊语法，启用后自动生效。作者未提供可复制示例。</p>'}</div>`
+    <div class="pc-detail-tabs" role="tablist" aria-label="插件详情栏目">${tabs.map(key => `<button id="pc-tab-${key}" role="tab" aria-selected="${tab === key}" aria-controls="pc-detail-content" tabindex="${tab === key ? 0 : -1}" data-tab="${key}">${detailLabels[key]}</button>`).join('')}</div>
+    <div id="pc-detail-content" role="tabpanel" aria-labelledby="pc-tab-${tab}">${content}</div>`
   host.scrollTop = oldScroll
   if (tab === 'versions' && info.bundled) {
     const note = document.createElement('p')
@@ -263,11 +298,11 @@ function renderDetail() {
   host.querySelectorAll<HTMLButtonElement>('[data-tab]').forEach(btn => {
     btn.addEventListener('click', () => { tab = btn.dataset.tab as DetailTab; renderDetail(); document.getElementById('pc-tab-' + tab)?.focus() })
     btn.addEventListener('keydown', event => {
-      const tabs: DetailTab[] = ['about', 'examples', 'versions']; let index = tabs.indexOf(tab)
-      if (event.key === 'ArrowRight') index = (index + 1) % 3
-      else if (event.key === 'ArrowLeft') index = (index + 2) % 3
+      let index = tabs.indexOf(tab)
+      if (event.key === 'ArrowRight') index = (index + 1) % tabs.length
+      else if (event.key === 'ArrowLeft') index = (index + tabs.length - 1) % tabs.length
       else if (event.key === 'Home') index = 0
-      else if (event.key === 'End') index = 2
+      else if (event.key === 'End') index = tabs.length - 1
       else return
       event.preventDefault(); tab = tabs[index]; renderDetail(); document.getElementById('pc-tab-' + tab)?.focus()
     })

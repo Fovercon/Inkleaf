@@ -5,10 +5,29 @@ import { history, undoDepth } from '@codemirror/commands'
 import { foldable, foldedRanges, foldEffect } from '@codemirror/language'
 import type { EditorView } from '@codemirror/view'
 import { TabManager } from '../src/renderer/src/docSession'
+import { tabLabels } from '../src/renderer/src/tabLabels'
 import { EditorPane } from '../src/renderer/src/editor'
 import { frontmatterFold, frontmatterRange } from '../src/renderer/src/frontmatterFold'
 
 const paths = Array.from({ length: 12 }, (_, index) => `/library/F${index}.md`)
+
+test('tab directories use the shortest unique suffix and distinguish a folder named 根目录', () => {
+  const paths = ['/a.md', '/根目录/a.md', '/项目/北/资料/a.md', '/项目/南/资料/a.md', '/资料/a.md', '/南/b.md']
+  const expected = ['根目录', './根目录', '北/资料', '南/资料', '资料', '']
+  assert.deepEqual(tabLabels(paths, '/').map(t => t.hint), expected)
+  assert.deepEqual(tabLabels(paths.map(p => '/书库' + p), '/书库/').map(t => t.hint), expected)
+})
+
+test('long tab directories keep both the group and the late difference after clipping and reordering', () => {
+  const common = '出行计划原始底稿与沿途风光整理归档第'
+  const dirs = ['2026北区', '2026南区'].flatMap(area =>
+    ['春', '秋'].flatMap(season => ['甲', '乙'].map(section => area + season + common + section + '/资料')))
+  const paths = dirs.map(dir => '/library/' + dir + '/a.md')
+  const labels = tabLabels(paths, '/library')
+  assert.deepEqual(labels.map(t => t.directory), dirs)
+  assert.equal(new Set(labels.map(t => t.hint)).size, paths.length)
+  assert.deepEqual(tabLabels(paths.toReversed(), '/library').map(t => t.hint), labels.toReversed().map(t => t.hint))
+})
 
 test('closing a background tab preserves the actual active session', () => {
   const tabs = new TabManager()

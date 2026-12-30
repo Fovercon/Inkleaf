@@ -12,8 +12,8 @@ const api = {
   testDiagramService: (input: { url: string; provider: DiagramProvider }): Promise<void> => ipcRenderer.invoke(CH.diagramTest, input),
   testModelService: (input: ModelConnectionInput): Promise<void> => ipcRenderer.invoke(CH.modelTest, input),
   runModel: (request: BoundModelRequest): Promise<string> => ipcRenderer.invoke(CH.modelRun, request),
-  onModelDestinationChanged: (cb: () => void) => {
-    const handler = () => cb()
+  onModelDestinationChanged: (cb: (onlyModel: boolean) => void) => {
+    const handler = (_e: Electron.IpcRendererEvent, onlyModel: boolean) => cb(onlyModel)
     ipcRenderer.on(CH.modelDestinationChanged, handler); return () => ipcRenderer.removeListener(CH.modelDestinationChanged, handler)
   },
   cancelModel: (id: string): Promise<void> => ipcRenderer.invoke(CH.modelCancel, id),
@@ -34,7 +34,7 @@ const api = {
     ipcRenderer.on('update:state', h)
     return () => ipcRenderer.removeListener('update:state', h)
   },
-  selectFolder: (): Promise<string | null> => ipcRenderer.invoke(CH.dialogOpenFolder),
+  selectFolder: (purpose: 'library' | 'new-file' = 'library'): Promise<string | null> => ipcRenderer.invoke(CH.dialogOpenFolder, purpose),
   selectFile: (): Promise<string | null> => ipcRenderer.invoke(CH.dialogOpenFile),
   saveNewFile: (dir: string, defaultName: string, mode?: 'copy'): Promise<string | null> =>
     ipcRenderer.invoke(CH.dialogSaveNewFile, dir, defaultName, mode),

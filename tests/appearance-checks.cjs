@@ -118,6 +118,18 @@ function exerciseStorageFailure() {
   }
 }
 
+function paperFeedback() {
+  const papers = [...document.querySelectorAll('.theme-options input')]
+  const values = filter => papers.filter(filter).map(p => p.value)
+  return {
+    active: values(p => p.ariaCurrent === 'true'),
+    ticks: values(p => getComputedStyle(p.nextElementSibling, '::after').content !== 'none'),
+    saved: values(p => p.checked && p.getAttribute('aria-describedby') === 'saved-paper'),
+    heading: document.getElementById('active-paper').textContent,
+    hint: document.getElementById('saved-paper').textContent,
+  }
+}
+
 module.exports = async ({ run, click, until, restart, contrast, checks, contents }) => {
   const open = () => click('#btn-settings')
   const choose = value => click('#app-settings input[value="' + value + '"]')
@@ -127,6 +139,13 @@ module.exports = async ({ run, click, until, restart, contrast, checks, contents
     await debug.sendCommand('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: scheme }] })
   }
   const matches = id => until('document.body.dataset.theme===' + JSON.stringify(id))
+  // The home screen adds a reading-settings link to this minimum-size window.
+  await open()
+  await click('#follow-system')
+  assert.ok(await run('(()=>{const el=document.getElementById("app-settings"); return document.querySelector("#follow-system").checked && el.scrollHeight<=el.clientHeight && el.scrollWidth<=el.clientWidth})()'),
+    'The saved-paper hint and all services must fit on the 780 x 540 home screen')
+  await click('#follow-system')
+  await click('#app-settings .settings-close')
   await click('#home-recent .home-recent-item')
   await until('!!document.querySelector("#preview h1") && !!document.querySelector("#preview pre")')
   await click('#btn-layout-menu')
@@ -178,7 +197,29 @@ module.exports = async ({ run, click, until, restart, contrast, checks, contents
   await click('#paper-texture')
   await choose('cinnabar')
   await click('#follow-system')
+  const feedback = async (id, name, saved = [], hint = '') => {
+    await matches(id)
+    assert.deepEqual(await run('(' + paperFeedback.toString() + ')()'), {
+      active: [id], ticks: [id], saved, heading: '正在使用 · ' + name, hint,
+    })
+  }
+  await choose('light')
+  await choose('midnight')
+  await feedback('light', '暖白纸面', ['midnight'], '「午夜」已设为夜间主题，系统切换到深色时生效。')
+  await media('dark')
+  await matches('midnight')
   await choose('xuan')
+  await feedback('midnight', '午夜', ['xuan'], '「宣纸」已设为日间主题，系统切换到浅色时生效。')
+  await click('#follow-system')
+  await feedback('midnight', '午夜')
+  await choose('green')
+  await feedback('green', '护眼绿')
+  assert.equal(await run('document.querySelectorAll(".theme-options :checked").length'), 1)
+  await click('#follow-system')
+  await feedback('midnight', '午夜', ['xuan'], '「宣纸」已设为日间主题，系统切换到浅色时生效。')
+  await media('light')
+  await feedback('xuan', '宣纸', ['midnight'], '「午夜」已设为夜间主题，系统切换到深色时生效。')
+  checks.push('one active tick follows the system, explains the saved opposite paper and preserves both choices across manual mode')
   await choose('inkstone')
   await matches('xuan')
   assert.ok(await run('document.querySelectorAll(".theme-options :checked").length===2 && document.getElementById("app-settings").scrollHeight<=document.getElementById("app-settings").clientHeight'))

@@ -1,4 +1,4 @@
-import { sameModelDestination, type ServiceSettings } from '../../shared/services'
+import { MAX_OUTPUT_TOKENS, sameModelDestination, validateOutputLimit, type ServiceSettings } from '../../shared/services'
 import { element, input, type ToolDialog } from './toolDialog'
 
 export function modelSettings(d: ToolDialog, saved: ServiceSettings, changed?: () => void) {
@@ -17,6 +17,12 @@ export function modelSettings(d: ToolDialog, saved: ServiceSettings, changed?: (
   const endpoint = input('模型 API 根地址', saved.endpoint)
   const model = input('模型名称', saved.model)
   model.field.placeholder = '服务商提供的模型 ID'
+  const limit = input('输出上限（Token）', saved.maxTokens?.toString(), 'number')
+  limit.field.min = '1'; limit.field.max = String(MAX_OUTPUT_TOKENS); limit.field.step = '1'
+  limit.field.placeholder = '留空使用服务默认值'
+  const limitHint = element('p', '部分模型的思考过程也占用额度。上限越高，可能产生的费用越多。', 'tool-hint')
+  limitHint.id = 'model-limit-hint'
+  limit.field.setAttribute('aria-describedby', limitHint.id)
   const key = input('API Key', '', 'password')
   key.field.autocomplete = 'new-password'
   key.field.spellcheck = false
@@ -67,7 +73,7 @@ export function modelSettings(d: ToolDialog, saved: ServiceSettings, changed?: (
     d.status.textContent = '已清除原连接的 Key。'
   }, credentials)
   clear.className = 'model-key-clear'
-  d.body.append(summary, group('服务类型', providerLabel), group('接入参数', endpoint.wrap, model.wrap),
+  d.body.append(summary, group('服务类型', providerLabel), group('接入参数', endpoint.wrap, model.wrap, limit.wrap, limitHint),
     group('凭证', key.wrap, credentials, keyHint))
   d.button('测试连接', async () => {
     showState('正在测试…', 'testing')
@@ -83,12 +89,15 @@ export function modelSettings(d: ToolDialog, saved: ServiceSettings, changed?: (
   }, summary)
   d.button('保存设置', async () => {
     const previous = saved
-    saved = await window.mdr.saveServiceSettings({ ...saved, ...draft(), scope: 'model', rememberKey: remember.field.checked })
+    const maxTokens = validateOutputLimit(limit.field.value || limit.field.validity.badInput ? limit.field.valueAsNumber : undefined)
+    saved = await window.mdr.saveServiceSettings({ ...saved, ...draft(), maxTokens, scope: 'model', rememberKey: remember.field.checked })
     key.field.value = ''
     refreshCredential()
     d.status.classList.remove('error')
-    d.status.textContent = sameModelDestination(previous, saved) ? '已保存模型连接，划词翻译和 AI 问询将使用此配置。'
-      : '已更换模型服务。请重新选中文字或在问询侧栏引用全文。'
+    if (!saved.endpoint || !saved.model) d.status.textContent = '已保存设置，填写服务地址和模型名称后即可提问。'
+    else if (previous.endpoint && previous.model && !sameModelDestination(previous, saved)) {
+      d.status.textContent = '已更换模型服务。请重新选中文字或在问询侧栏引用全文。'
+    } else d.status.textContent = '已保存模型连接，划词翻译和 AI 问询将使用此配置。'
     window.dispatchEvent(new CustomEvent('inkleaf-services-changed', { detail: { section: 'model' } }))
     changed?.()
   }).className = 'model-save'
@@ -100,6 +109,7 @@ export function modelSettings(d: ToolDialog, saved: ServiceSettings, changed?: (
     resetState()
   }
   endpoint.field.oninput = () => { key.field.value = ''; refreshCredential(); resetState() }
+  limit.field.oninput = () => { d.status.textContent = ''; d.status.classList.remove('error') }
   model.field.oninput = key.field.oninput = resetState
   refreshCredential()
   resetState()

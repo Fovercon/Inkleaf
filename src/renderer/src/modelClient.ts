@@ -8,7 +8,7 @@ export function createModelSession() {
   let disposed = false, own: Active | undefined
   let destination: ModelDestination | undefined
   return {
-    async run(request: Omit<ModelRequest, 'id'>, onText: (text: string) => void, confirmed?: ConfirmedModel): Promise<string> {
+    async run(request: Omit<ModelRequest, 'id'>, onText: (text: string) => void, confirmed?: ConfirmedModel, onThinking?: () => void): Promise<string> {
       if (disposed) throw new Error('会话已关闭')
       // Allow a closed surface to drain its cancellation before another takes over.
       if (active?.cancelled) await active.done.catch(() => {})
@@ -19,6 +19,7 @@ export function createModelSession() {
       let output = ''
       const off = window.mdr.onModelChunk(chunk => {
         if (disposed || job.cancelled || chunk.id !== job.id) return
+        if (chunk.thinking) { onThinking?.(); return }
         output += chunk.text; onText(output)
       })
       job.done = (async () => {
@@ -27,7 +28,7 @@ export function createModelSession() {
           const { provider, endpoint } = confirmed ?? await window.mdr.serviceSettings()
           destination = { provider, endpoint }
         }
-        if (confirmed && !sameModelDestination(destination, confirmed)) throw new Error('模型服务已更换，请重新引用全文。')
+        if (confirmed && !sameModelDestination(destination, confirmed)) throw new Error('模型服务已更换，未发送。请重新选择文字或引用全文。')
         if (disposed || job.cancelled) throw new Error('请求已取消')
         return window.mdr.runModel({ ...request, id: job.id, destination, confirmedModel: confirmed?.model })
       })()

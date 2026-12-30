@@ -1,5 +1,5 @@
 import type { LayoutMode, PaneLayout as Layout } from './state'
-import { activateLayout, snapshotLayout } from './layoutModes'
+import { type activateLayout, snapshotLayout } from './layoutModes'
 import { element, input, toolDialog, toolPicker } from './toolDialog'
 import { baseName } from './util'
 export interface LibraryWorkspace { tabs: string[]; activeIndex: number; expanded: string[]; home?: boolean }
@@ -42,7 +42,7 @@ export function libraryWorkspace(root: string): LibraryWorkspace | undefined {
   const inside = (p: string) => typeof p === 'string' && p.startsWith(root === '/' ? '/' : root + '/')
   return { tabs: value.tabs.filter(inside), activeIndex: value.activeIndex, expanded: value.expanded.filter(inside), home: value.home === true }
 }
-export function openLibraries(open: (root: string) => Promise<boolean>, choose: () => Promise<void>, onRemove?: () => void) {
+export function openLibraries(open: (root: string) => Promise<boolean>, choose: () => Promise<boolean>, onRemove?: () => void) {
   const d = toolPicker('最近书库')
   d.dialog.classList.add('recent-libraries')
   const dateFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' })
@@ -89,13 +89,12 @@ export function openLibraries(open: (root: string) => Promise<boolean>, choose: 
   chooseButton.className = 'recent-library-choose'
   void d.run(refresh)
 }
-export function openLayouts(apply: () => void) {
+export function openLayouts(apply: typeof activateLayout) {
   const d = toolDialog('阅读与写作布局'), name = input('布局名称')
   d.body.append(name.wrap)
   const list = element('div'); d.body.append(list)
   const use = (mode: LayoutMode, layout?: Layout) => {
-    activateLayout(mode, layout)
-    apply()
+    apply(mode, layout)
     d.status.textContent = '布局已应用'
   }
   d.button('沉浸预设', () => use('immersive'))

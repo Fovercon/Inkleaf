@@ -39,7 +39,18 @@ const flatten = nodes => nodes.flatMap(node => node.type === 'file' ? [node.path
 ipcMain.on('bug-regression:initialUi', event => { event.returnValue = contextFor(event).ui })
 ipcMain.handle('bug-regression:session', event => contextFor(event).session)
 ipcMain.handle('bug-regression:setSession', (event, session) => { contextFor(event).session = session })
-ipcMain.handle('bug-regression:selectFolder', event => { const context = contextFor(event); context.folderSelections++; return context.selectedFolder })
+ipcMain.handle('bug-regression:selectFolder', async (event, purpose) => {
+  const context = contextFor(event)
+  context.folderSelections.push(purpose)
+  if (context.folderGate) await context.folderGate
+  return context.selectedFolder
+})
+ipcMain.handle('bug-regression:saveNewFile', async (event, directory) => {
+  const context = contextFor(event)
+  context.saveDirectories.push(directory)
+  if (context.saveGate) await context.saveGate
+  return context.newPath
+})
 ipcMain.handle('bug-regression:selectFile', event => { const context = contextFor(event); context.fileSelections++; return context.selectedFile })
 ipcMain.handle('bug-regression:openLibrary', async (event, directory) => {
   const context = contextFor(event)
@@ -118,7 +129,8 @@ async function scenario(name, session, exercise, ui = {}) {
   const id = window.webContents.id
   const context = {
     session, ui, libraryRoot: null, access: new TrustedLocalAssets(),
-    selectedFolder: null, selectedFile: null, folderSelections: 0, fileSelections: 0,
+    selectedFolder: null, selectedFile: null, folderSelections: [], fileSelections: 0,
+    newPath: null, saveDirectories: [],
     openCalls: [], treeCalls: 0, reads: [], writeAttempts: [], dialogs: [],
     openGate: null, failOpen: false, failWrites: false, protocolCalls: [], protocolPause: null,
   }
@@ -171,6 +183,81 @@ async function fixtures() {
 app.whenReady().then(async () => {
   deadline = setTimeout(() => { console.error('BUG_TICKETS_UI FAIL timeout'); finish(1) }, 105000)
   await fixtures()
+  await scenario('welcome offers a keyboard and mouse path to the first page', {}, async (window, context) => {
+    const actions = await run(window, '[...document.querySelectorAll("#empty-state .empty-actions button")].filter(b=>b.offsetWidth).map(b=>b.id)')
+    assert.deepEqual(actions, ['empty-new-file', 'empty-open-folder', 'empty-open-file'])
+    assert.match(await run(window, 'document.querySelector("#empty-description").textContent'), /文件夹.*书库/)
+    let cancel
+    context.folderGate = new Promise(resolve => { cancel = resolve })
+    await click(window, '#empty-new-file')
+    await until(() => context.folderSelections.length, 'first page chooses a folder')
+    assert.match((await snapshot(window)).feedback, /保存这篇笔记的文件夹/)
+    assert.ok(await run(window, 'document.querySelector("#empty-new-file").disabled'))
+    window.webContents.send('bug-regression:menu', 'new-file')
+    await idle(window)
+    cancel()
+    await settled(window)
+    assert.deepEqual(context.folderSelections, ['new-file'])
+    assert.deepEqual(context.saveDirectories, [])
+    assert.deepEqual(context.writeAttempts, [])
+    assert.equal((await snapshot(window)).welcome, true)
+    assert.equal(await run(window, 'document.activeElement.id'), 'empty-new-file')
+
+    const root = path.join(fixture, 'first-library')
+    await fs.mkdir(root)
+    context.selectedFolder = root
+    context.saveGate = new Promise(resolve => { cancel = resolve })
+    const key = (keyCode, modifiers = []) => {
+      window.webContents.sendInputEvent({ type: 'keyDown', keyCode, modifiers })
+      if (keyCode === 'Enter') window.webContents.sendInputEvent({ type: 'char', keyCode: '\r' })
+      window.webContents.sendInputEvent({ type: 'keyUp', keyCode, modifiers })
+    }
+    key('Tab')
+    await until(() => run(window, 'document.activeElement.id==="empty-open-folder"'), 'Tab reaches open library')
+    key('Tab', ['shift'])
+    await until(() => run(window, 'document.activeElement.id==="empty-new-file"'), 'Shift+Tab returns to new')
+    key('Enter')
+    await until(() => context.saveDirectories.length, 'Enter opens an empty folder and asks for the filename')
+    assert.ok(await run(window, 'document.querySelector("#library-new-file").disabled'))
+    window.webContents.send('bug-regression:menu', 'new-file')
+    await idle(window)
+    cancel()
+    await until(() => run(window, 'document.activeElement.id==="library-new-file"'), 'cancel naming restores keyboard focus')
+    assert.deepEqual(context.saveDirectories, [root])
+    assert.deepEqual(await fs.readdir(root), [])
+    assert.equal((await snapshot(window)).libraryEmpty, true)
+
+    context.newPath = path.join(root, '第一页.md')
+    await click(window, '#library-new-file')
+    await until(() => context.reads.includes(context.newPath), 'new page opened from the selected library')
+    await idle(window)
+    assert.equal((await snapshot(window)).currentFile, context.newPath)
+    assert.deepEqual(context.folderSelections, ['new-file', 'new-file'])
+    assert.deepEqual(context.saveDirectories, [root, root])
+    assert.deepEqual(context.writeAttempts, [context.newPath])
+    assert.equal((await snapshot(window)).content.split('\n')[0], '# 第一页')
+  })
+  await scenario('the native New command continues from an empty folder to the first document', {}, async (window, context) => {
+    const root = path.join(fixture, 'shortcut-library')
+    await fs.mkdir(root)
+    context.selectedFolder = root
+    context.newPath = path.join(root, '文稿.md')
+    window.webContents.send('bug-regression:menu', 'new-file')
+    await until(() => context.reads.includes(context.newPath), 'new page opened through menu')
+    await idle(window)
+    assert.deepEqual(context.folderSelections, ['new-file'])
+    assert.deepEqual(context.saveDirectories, [root])
+    assert.deepEqual(await fs.readdir(root), ['文稿.md'])
+    assert.equal((await snapshot(window)).currentFile, context.newPath)
+  })
+  await scenario('opening a standalone file from welcome does not prompt for a folder', {}, async (window, context) => {
+    context.selectedFile = EXTERNAL
+    await click(window, '#empty-open-file')
+    await until(() => context.reads.includes(EXTERNAL), 'welcome opens an existing document')
+    await idle(window)
+    assert.deepEqual(context.folderSelections, [])
+    assert.equal((await snapshot(window)).currentFile, EXTERNAL)
+  })
   await scenario('first library selection leaves its file tree uncovered and clickable', {}, async (window, context) => {
     context.selectedFolder = ROOT
     assert.equal((await snapshot(window)).welcome, true)
@@ -207,10 +294,10 @@ app.whenReady().then(async () => {
     await until(() => context.openCalls.length === 1, 'delayed library IPC')
     const loading = await snapshot(window)
     assert.equal(loading.busy, true); assert.equal(loading.feedbackHidden, false); assert.match(loading.feedback, /正在打开书库/)
-    assert.equal(await run(window, '["btn-open-folder","empty-open-folder","btn-open-file","empty-open-file","btn-new-file"].every(id=>document.getElementById(id).disabled)'), true)
+    assert.equal(await run(window, '["btn-open-folder","empty-open-folder","btn-open-file","empty-open-file","btn-new-file","empty-new-file"].every(id=>document.getElementById(id).disabled)'), true)
     assert.equal(await run(window, 'document.getElementById("sidebar").getAttribute("aria-busy")'), 'true')
     await run(window, 'document.getElementById("empty-open-folder").click()')
-    assert.equal(context.folderSelections, 1)
+    assert.deepEqual(context.folderSelections, ['library'])
     release(); await settled(window)
     const state = await snapshot(window)
     assert.equal(state.busy, false); assert.equal(state.feedbackHidden, true); assert.equal(state.libraryRoot, ROOT)
@@ -360,6 +447,22 @@ app.whenReady().then(async () => {
     for (const filename of ['relative.png', '中文 空格%?#.png', 'raw%photo.png']) {
       assert.ok(context.protocolCalls.includes(assetUrl(path.join(ROOT, 'notes', filename))), 'The actual protocol must serve ' + filename)
     }
+    const html = await run(window, '__bugRegression.exportHtml()')
+    assert.ok(!html.includes(fixture) && !html.includes('data-image-path='), 'Successful and failed images must not export local paths')
+    assert.ok(!html.includes('mdasset://') && !html.includes('data-image-status='))
+    const moved = path.join(NEXT, 'moved.html')
+    await fs.writeFile(moved, html)
+    const page = new BrowserWindow({ show: false, webPreferences: { sandbox: true } })
+    try {
+      await page.loadFile(moved)
+      const images = await run(page, `Promise.all([...document.querySelectorAll('#preview img')].map(async image => {
+        image.loading = 'eager'
+        await image.decode()
+        return image.src.startsWith('data:image/png;base64,') && image.alt
+      }))`)
+      assert.deepEqual(images, valid)
+    } finally { page.destroy() }
+    assert.equal(await run(window, 'document.querySelectorAll("#preview img[data-image-path]").length'), valid.length)
   })
   await scenario('an old delayed image load cannot add errors to a newly opened document', { libraryRoot: ROOT }, async (window, context) => {
     let release

@@ -95,7 +95,7 @@ function setupToolbarMenu(id: string) {
   return { menu, close }
 }
 
-export function setupLayoutMenu(apply: () => void, manage: () => void) {
+export function setupLayoutMenu(apply: typeof activateLayout, manage: () => void) {
   const files = setupToolbarMenu('file-menu')
   files.menu.addEventListener('click', event => {
     if (event.target instanceof Element && event.target.closest('button')) files.close()
@@ -106,15 +106,13 @@ export function setupLayoutMenu(apply: () => void, manage: () => void) {
     item.append(names[mode])
     item.onclick = () => {
       close()
-      activateLayout(mode)
-      apply()
+      apply(mode)
     }
   }
   document.getElementById('layout-reset')!.onclick = () => {
     close()
     const mode = getState().layoutMode
-    activateLayout(mode, initialLayout(mode))
-    apply()
+    apply(mode, initialLayout(mode))
   }
   document.getElementById('layout-manage')!.onclick = () => {
     close()

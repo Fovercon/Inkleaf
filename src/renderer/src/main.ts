@@ -4,7 +4,7 @@ import '../styles/codeBlockTools.css'
 import 'katex/dist/katex.min.css'
 
 import { getState, saveState, runtime, PaneKey, ThemePref } from './state'
-import { baseName, documentRoot } from './util'
+import { baseName, documentRoot, exportName, stripMdExt } from './util'
 import { recentDocuments, recentGroups, recentHistory } from './recentDocuments'
 import { renderHomeActivity } from './home'
 import { applyTheme, setTheme, onThemeChange, isDark } from './theme'
@@ -16,6 +16,7 @@ import { EditorPane, SaveConflict, writeDraft } from './editor'
 import { clearPreview, currentPreviewSignal, renderPreview, ensurePreview, snapshotForExport, handleLinkClick, setTaskToggleHandler, onPreviewRendered } from './preview'
 import { DocumentOutline } from './outline'
 import { jumpInPreview } from './readingNavigation'
+import { setupReadingFind } from './readingFind'
 import { setupSync } from './syncScroll'
 import { preserveReadingPosition } from './readingPosition'
 import { setupLightbox } from './lightbox'
@@ -33,6 +34,7 @@ import { setupDocumentTabs } from './documentTabs'
 import { bootPlugins, onPluginStateChange, pluginSnapshot } from './pluginRuntime'
 import { openPluginCenter, setupPluginCenter } from './pluginCenter'
 import { registerModelPlugin } from './modelReader'
+import { chatPane, setupChatWorkspace } from './chatWorkspace'
 import { openServiceSettings } from './serviceSettings'
 import { registerDiagramPlugins } from './diagrams'
 import { registerCalloutPlugin } from './bundled-callout'
@@ -48,7 +50,7 @@ import { setupReadingSettings, openReadingSettings, setupPreferenceFeedback } fr
 import { openDocumentTools } from './toolMenu'
 import { element } from './toolDialog'
 import { registerPanel, listPanels, getPanel, attachResizer, fitWorkspace, type PanelDef, type PanelSlot } from './panels'
-import { setupImmersiveReading } from './immersive'
+import { setupImmersiveReading, type ReadingOrigin } from './immersive'
 import { activateLayout, setupLayoutMenu, updateLayoutMenu } from './layoutModes'
 
 const $ = (s: string) => document.querySelector<HTMLElement>(s)!
@@ -70,11 +72,11 @@ const saveStateEl = $('#save-state')
 const emptyState = $('#empty-state')
 const fileTitle = $('#file-title')
 
-const setImmersive = setupImmersiveReading(previewScroll, () => {
-  activateLayout('reading')
-  applyWorkspaceMode()
-})
 const editor = new EditorPane()
+const { setImmersive, rememberOrigin } = setupImmersiveReading(previewScroll, editor, origin => {
+  activateLayout(origin?.mode ?? 'reading')
+  applyWorkspaceMode(origin)
+})
 const tree = new FileTree(treeHost)
 const tabs = new TabManager()
 tabs.onTabsChanged = () => {
@@ -119,13 +121,26 @@ function keepReadingPosition(change: () => void) {
   preserveReadingPosition(previewScroll, preview, change)
 }
 
-function applyWorkspaceMode() {
-  preferredRail = undefined
+const switchLayout: typeof activateLayout = (mode, override) => {
+  const origin = rememberOrigin(getState().layoutMode, mode, preferredRail)
+  activateLayout(mode, override)
+  applyWorkspaceMode()
+  // Entering a wider pane can reflow the page even without a user scroll.
+  if (origin) origin.readingTop = previewScroll.scrollTop
+}
+
+function applyWorkspaceMode(origin?: ReadingOrigin) {
+  preferredRail = origin?.rail
+  const resume = origin && origin.readingTop === previewScroll.scrollTop
   positionPanes(() => {
     keepReadingPosition(applyLayout)
     applyFocusModes()
-    editor.setTypewriter(getState().typewriter)
-  }, true)
+    editor.setTypewriter(getState().typewriter, !resume)
+    if (resume) {
+      previewScroll.scrollTop = origin.previewTop
+      if (editor.view) editor.view.scrollDOM.scrollTop = origin.editorTop
+    }
+  }, !resume)
 }
 
 // During a drag, use the same constraints as the final layout without
@@ -142,16 +157,26 @@ function sizePanes(widths = getState().widths) {
   const rightWidth = hidden.rightRail ? 0 : Math.max(0, ...right.map(panelWidth))
   const leftWidth = hidden.sidebar ? 0 : panelWidth(getPanel('sidebar')!)
   const split = !!runtime.currentFile && !hidden.editor && !hidden.preview
-  const fit = fitWorkspace(width, split, leftWidth, rightWidth, preferredRail)
+  // When asking alongside a split document, give each pane at least 360px
+  // of text after allowing for editor gutters, paper margins and scrollbars.
+  const readingMin = 368 + getState().readingPadding * 2
+  const writingMin = 432
+  const splitMin = readingMin + writingMin
+  const compact = !!chatPane && split && width < splitMin
+  const reserve = chatPane ? (split ? splitMin : Math.max(writingMin, readingMin)) : undefined
+  const fit = fitWorkspace(width, split, leftWidth, rightWidth, preferredRail, reserve)
   // Keep the previous width while a closing rail fades out of the flex row.
   if (fit.left) sidebar.style.width = fit.left + 'px'
   if (fit.right) rightRail.style.width = fit.right + 'px'
-  const previewReserve = Math.min(340, Math.ceil(fit.documentWidth / 2))
+  const keepBoth = !!chatPane && split && !compact
+  const previewReserve = keepBoth ? readingMin : Math.min(340, Math.ceil(fit.documentWidth / 2))
   const limit = Math.min(1400, fit.documentWidth - previewReserve)
   const editorWidth = Number.isFinite(widths.editor) ? Math.max(240, widths.editor) : 400
-  editorPane.style.width = hidden.preview && !hidden.editor ? '' : Math.min(editorWidth, limit) + 'px'
+  const editorOnly = hidden.preview || (compact && chatPane === 'editor')
+  editorPane.style.width = editorOnly ? '' : Math.min(keepBoth ? Math.max(writingMin, editorWidth) : editorWidth, limit) + 'px'
+  $('#resizer-editor').setAttribute('aria-valuemin', String(keepBoth ? writingMin : 240))
   $('#resizer-editor').setAttribute('aria-valuemax', String(limit))
-  return fit
+  return { ...fit, compact, railsFit: reserve === undefined || width >= reserve + 192 }
 }
 
 function applyLayout() {
@@ -160,12 +185,16 @@ function applyLayout() {
     window.dispatchEvent(new Event('inkleaf-document-changed'))
   }
   const s = getState()
-  const collapsed = (id: string) => !!s.collapsed[id]
+  document.body.classList.toggle('ai-chat-open', !!chatPane)
+  const fit = sizePanes()
+  const collapsed = (id: string) => !!s.collapsed[id] || (fit.compact && (id === 'editor' || id === 'preview') && id !== chatPane)
+  const switcher = $('#chat-pane-switch')
+  switcher.hidden = !fit.compact
+  if (fit.compact) switcher.textContent = chatPane === 'editor' ? '切到阅读' : '切到编辑'
   editorPane.classList.toggle('pane-collapsed', collapsed('editor'))
   $('#cursor-position').hidden = collapsed('editor')
   previewPane.classList.toggle('pane-collapsed', collapsed('preview'))
   updateLayoutMenu()
-  const fit = sizePanes()
   // Backlink refresh checks every ancestor for visibility. Reveal the rail
   // before its children so reopening it actually loads the current document.
   // An inert rail immediately gives up its tab stops, even mid-transition.
@@ -184,8 +213,8 @@ function applyLayout() {
   const immersive = s.layoutMode === 'immersive' && !!runtime.currentFile && collapsed('editor')
     && !collapsed('preview') && !fit.left && !fit.right && !document.body.classList.contains('ai-chat-open')
   setImmersive(immersive)
-  $('#right-rail-expand').hidden = !!fit.right || !runtime.currentFile || immersive
-  $('#sidebar-expand').hidden = !!fit.left || immersive
+  $('#right-rail-expand').hidden = !!fit.right || !runtime.currentFile || immersive || !fit.railsFit
+  $('#sidebar-expand').hidden = !!fit.left || immersive || !fit.railsFit
   // with the preview hidden the editor takes over the full area
   editorPane.classList.toggle('fill', collapsed('preview') && !collapsed('editor'))
   $('#resizer-editor').classList.toggle('pane-collapsed', collapsed('editor') || collapsed('preview'))
@@ -227,6 +256,10 @@ function showRecentLibraries() {
 }
 
 function togglePane(key: PaneKey) {
+  if ((key === 'editor' || key === 'preview') && !$('#chat-pane-switch').hidden) {
+    $('#chat-pane-switch').click()
+    return
+  }
   const s = getState()
   // never leave both editor and preview hidden
   if ((key === 'editor' || key === 'preview') && !s.collapsed[key]) {
@@ -280,14 +313,16 @@ function persistSession() {
 }
 
 let libraryLoads = 0
-let choosingFolder = false
+let choosingFolder: 'library' | 'new-file' | null = null
 let choosingFile = false
 let libraryFailure: string | null = null
 
 function updateLibraryFeedback() {
-  const busy = libraryLoads > 0 || choosingFolder
+  const busy = libraryLoads > 0 || choosingFolder !== null
   const feedback = $('#library-feedback')
-  const message = libraryLoads > 0 ? '正在打开书库…' : choosingFolder ? '请选择书库文件夹…' : libraryFailure
+  const message = libraryLoads > 0 ? '正在打开书库…'
+    : choosingFolder === 'new-file' ? '请选择保存这篇笔记的文件夹。'
+    : choosingFolder ? '请选择书库文件夹…' : libraryFailure
   feedback.hidden = !message
   feedback.textContent = message ?? ''
   feedback.classList.toggle('loading', busy)
@@ -295,11 +330,12 @@ function updateLibraryFeedback() {
   document.body.classList.toggle('library-loading', busy)
   sidebar.setAttribute('aria-busy', String(libraryLoads > 0))
   $('#home-activity').inert = busy || choosingFile
-  for (const id of ['btn-open-folder', 'empty-open-folder', 'btn-open-file', 'empty-open-file', 'library-open-file', 'btn-new-file', 'library-new-file', 'library-switch', 'empty-switch-library', 'home-switch-library']) {
+  for (const id of ['btn-open-folder', 'empty-open-folder', 'btn-open-file', 'empty-open-file', 'library-open-file', 'btn-new-file', 'empty-new-file', 'library-new-file', 'library-switch', 'empty-switch-library', 'home-switch-library']) {
     const button = $('#' + id) as HTMLButtonElement
     button.disabled = busy || choosingFile
-    button.classList.toggle('is-loading', busy && (id === 'btn-open-folder' || id === 'empty-open-folder'))
-    button.setAttribute('aria-busy', String(busy && (id === 'btn-open-folder' || id === 'empty-open-folder')))
+    const loading = busy && (choosingFolder === 'new-file' ? id === 'empty-new-file' : id === 'btn-open-folder' || id === 'empty-open-folder')
+    button.classList.toggle('is-loading', loading)
+    button.setAttribute('aria-busy', String(loading))
   }
 }
 
@@ -328,6 +364,10 @@ function rememberCurrentWorkspace() {
 }
 
 function setLibraryName(root: string | null) {
+  $('#library-watch-warning').hidden = true
+  activeTag = undefined
+  tagRequest++
+  $('#tag-list').replaceChildren()
   const name = root ? baseName(root) || '书库' : '我的书库'
   $('#library-name').textContent = name
   const menu = $('#library-file-menu')
@@ -388,18 +428,19 @@ async function openLibraryNow(root: string, options?: OpenLibraryOptions): Promi
   } finally { editor.setMutationLocked(false) }
 }
 
-async function openFolderAction() {
-  if (libraryLoads || choosingFolder || choosingFile) return
-  choosingFolder = true
+async function openFolderAction(purpose: 'library' | 'new-file' = 'library') {
+  if (libraryLoads || choosingFolder || choosingFile) return false
+  choosingFolder = purpose
   libraryFailure = null
   updateLibraryFeedback()
   try {
-    const root = await window.mdr.selectFolder()
-    if (root) await openLibrary(root)
+    const root = await window.mdr.selectFolder(purpose)
+    return root ? await openLibrary(root, { deferActivation: purpose === 'new-file' }) : false
   } catch (error) {
     console.error('Selecting library failed', error)
     libraryFailure = '无法选择书库，请重试。'
-  } finally { choosingFolder = false; updateLibraryFeedback() }
+    return false
+  } finally { choosingFolder = null; updateLibraryFeedback() }
 }
 
 async function openFileAction() {
@@ -787,17 +828,32 @@ async function removeDeletedDocuments(path: string, directory = false, keepDirty
 }
 
 async function newFileAction(dirOverride?: string) {
-  if (!runtime.libraryRoot) {
-    await openFolderAction()
-    if (!runtime.libraryRoot) return
+  if (libraryLoads || choosingFolder || choosingFile) return
+  if (!runtime.libraryRoot && !await openFolderAction('new-file')) {
+    if (document.activeElement === document.body) $('#empty-new-file').focus()
+    return
   }
+  if (!runtime.libraryRoot) return
   const dir = dirOverride ?? tree.currentDir(runtime.libraryRoot)
   if (!dir) return
+  choosingFile = true
+  updateLibraryFeedback()
+  try { await createNewFile(dir) }
+  catch (error) { showDocumentError('无法新建文件', error) }
+  finally {
+    choosingFile = false
+    updateLibraryFeedback()
+    if (!runtime.currentFile && document.activeElement === document.body) $('#library-new-file').focus()
+  }
+}
+
+async function createNewFile(dir: string) {
   const p = await window.mdr.saveNewFile(dir, '未命名.md')
   if (!p) return
-  await window.mdr.writeFile(p, '# 未命名\n\n')
+  const conflict = await window.mdr.writeFile(p, `# ${stripMdExt(p)}\n\n`, null)
+  if (conflict) throw new Error('该位置已有文件，请选择新的文件名')
   await tree.refresh()
-  void openFile(p)
+  await openFile(p)
 }
 
 // ---------------- breadcrumb / recent / back-to-top ----------------
@@ -904,13 +960,29 @@ function renderRecent(rename?: (path: string) => string | null) {
 
 /** 标签面板：聚合标签 → 点击展开该标签下的文档 */
 let tagRequest = 0
+let activeTag: string | undefined
+const tagFilePaths = new WeakMap<Element, string>()
+
+function refreshTags() {
+  if (getState().sidebarTab === 'tags') return renderTags(activeTag)
+}
+
 async function renderTags(selectedTag?: string, restoreTag?: string) {
   const request = ++tagRequest
+  activeTag = selectedTag
   const host = $('#tag-list')
-  host.innerHTML = ''
   const root = runtime.libraryRoot
-  const tags = await window.mdr.indexTags().catch(() => null)
+  const [tags, files] = await Promise.all([
+    window.mdr.indexTags().catch(() => null),
+    selectedTag ? window.mdr.indexFilesByTag(selectedTag).catch(() => []) : [],
+  ])
   if (request !== tagRequest || root !== runtime.libraryRoot) return
+  const expanded = new Set([...host.querySelectorAll<HTMLElement>('details[open] > summary > [data-tag]')].map(el => el.dataset.tag))
+  const focused = document.activeElement
+  const priorFile = focused && tagFilePaths.get(focused)
+  const priorTag = focused instanceof HTMLElement && host.contains(focused) ? focused.dataset.tag : undefined
+  if (selectedTag && !tags?.some(entry => entry.tag === selectedTag)) activeTag = selectedTag = undefined
+  host.replaceChildren()
   if (!tags?.length) {
     const empty = document.createElement('div')
     empty.className = 'recent-empty'
@@ -955,12 +1027,13 @@ async function renderTags(selectedTag?: string, restoreTag?: string) {
         summary.setAttribute('aria-label', `${tag} 的子标签`)
         summary.append(item)
         details.append(summary)
-        if (restoreTag?.startsWith(tag + '/')) details.open = true
+        if (expanded.has(tag) || restoreTag?.startsWith(tag + '/')) details.open = true
         draw(tag + '/', details)
         parent.append(details)
       }
     }
     draw('', host)
+    restoreTag ??= priorTag
     if (restoreTag && document.activeElement === document.body) {
       host.querySelector<HTMLButtonElement>(`[data-tag="${CSS.escape(restoreTag)}"]`)?.focus()
     }
@@ -969,10 +1042,12 @@ async function renderTags(selectedTag?: string, restoreTag?: string) {
   // selected: back button + files under this tag
   const back = element('button', '‹ 全部标签', 'tag-back')
   back.onclick = () => void renderTags(undefined, selectedTag)
-  host.append(back)
-  if (document.activeElement === document.body) back.focus()
-  const files = await window.mdr.indexFilesByTag(selectedTag).catch(() => [])
-  if (request !== tagRequest || root !== runtime.libraryRoot) return
+  const header = element('div', '', 'tag-header')
+  const filter = element('span', '#' + selectedTag, 'tag-filter-name')
+  filter.title = '#' + selectedTag
+  header.append(back, filter, element('span', String(files.length), 'tg-count'))
+  host.append(header)
+  if (document.activeElement === document.body && !priorFile) back.focus()
   if (!files.length) {
     const empty = document.createElement('div')
     empty.className = 'recent-empty'
@@ -985,9 +1060,12 @@ async function renderTags(selectedTag?: string, restoreTag?: string) {
     const name = p.split('/').pop() ?? p
     const dir = root && p.startsWith(root + '/') ? p.slice(root.length + 1, p.lastIndexOf('/')) : ''
     item.append(element('span', name, 'ri-name'), element('span', dir, 'ri-dir'))
+    tagFilePaths.set(item, p)
     item.addEventListener('click', (e) => void openFile(p, e.metaKey || e.ctrlKey ? { newTab: true } : undefined))
     host.appendChild(item)
+    if (p === priorFile) item.focus()
   }
+  if (priorFile && document.activeElement === document.body) back.focus()
 }
 
 function setupBackToTop() {
@@ -1095,7 +1173,7 @@ async function exportTo(kind: 'pdf' | 'html', target: string, file = runtime.cur
       frame = await snapshotForExport(previewScroll, preview, text, file, true)
       checkDocument()
     }
-    const name = (file.split('/').pop() ?? 'export').replace(/\.(md|markdown|mdx)$/i, '')
+    const name = exportName(file)
     const html = await buildStandaloneHtml(frame.snapshot, name)
     checkDocument()
     if (kind === 'html') {
@@ -1132,7 +1210,7 @@ async function insertImageFrom(srcOverride?: string) {
 async function exportCurrent(kind: 'pdf' | 'html') {
   const file = runtime.currentFile
   if (!file || exporting) return
-  const name = (file.split('/').pop() ?? 'export').replace(/\.(md|markdown|mdx)$/i, '')
+  const name = exportName(file)
   const ext = kind === 'pdf' ? 'pdf' : 'html'
   const target = await window.mdr.saveExportPath(`${name}.${ext}`, ext)
   if (!target) return
@@ -1186,7 +1264,7 @@ const documentTools: DocumentToolsContext = {
       for (const path of paths) tabs.invalidate(path)
       if (runtime.currentFile && paths.includes(runtime.currentFile)) await openFileNow(runtime.currentFile)
       await tree.refresh()
-      if (getState().sidebarTab === 'tags') await renderTags()
+      await refreshTags()
       void refreshBacklinks(runtime.currentFile)
       return result
     } finally { editor.setMutationLocked(false) }
@@ -1196,7 +1274,7 @@ const documentTools: DocumentToolsContext = {
 function registerBuiltinCommands() {
   registerCommand({ id: 'reading-settings', title: '阅读排版：字体、行距、宽度与留白…', run: openReadingSettings })
   registerCommand({ id: 'recent-libraries', title: '最近书库与切换…', run: showRecentLibraries })
-  registerCommand({ id: 'workspace-layouts', title: '阅读与写作布局…', run: () => openLayouts(applyWorkspaceMode) })
+  registerCommand({ id: 'workspace-layouts', title: '阅读与写作布局…', run: () => openLayouts(switchLayout) })
   registerCommand({ id: 'edit-image', title: '图片尺寸与文字…', run: () => openMedia(documentTools, true), when: () => !!runtime.currentFile })
   registerCommand({ id: 'edit-link', title: '链接文字与地址…', run: () => openMedia(documentTools, false), when: () => !!runtime.currentFile })
   registerCommand({ id: 'insert-toc', title: '插入正文目录 [TOC]', run: async () => { const file=runtime.currentFile; if(!file)return; const text=editor.getContent(),sel=editor.sourceSelection(); await documentTools.edit(file,text,text.slice(0,sel.from)+'\n\n[TOC]\n\n'+text.slice(sel.to)) }, when: () => !!runtime.currentFile })
@@ -1367,7 +1445,7 @@ function setupToolbarNavigation() {
 
 function setupActions() {
   setupToolbarNavigation()
-  setupLayoutMenu(applyWorkspaceMode, () => openLayouts(applyWorkspaceMode))
+  setupLayoutMenu(switchLayout, () => openLayouts(switchLayout))
   $('#btn-toggle-backlink').onclick = () => togglePane('backlink')
   setupRailButtons('right-rail', showRightRail)
   setupRailButtons('sidebar', () => runCommand('toggle-sidebar'))
@@ -1380,6 +1458,7 @@ function setupActions() {
   $('#btn-open-file').addEventListener('click', () => runCommand('open-file'))
   $('#btn-home').addEventListener('click', () => runCommand('go-home'))
   $('#btn-new-file').addEventListener('click', () => runCommand('new-file'))
+  $('#empty-new-file').addEventListener('click', () => runCommand('new-file'))
   $('#empty-open-folder').addEventListener('click', () => runCommand('open-folder'))
   $('#empty-open-file').addEventListener('click', () => runCommand('open-file'))
   $('#library-open-file').addEventListener('click', () => runCommand('open-file'))
@@ -1495,12 +1574,30 @@ let fsTimer: number | null = null
 const fsEvents = new Map<string, { event: string; path: string }>()
 function setupFsWatch() {
   window.mdr.onFsEvent((ev) => {
+    if (ev.event === 'watch-error') {
+      // Setup can fail before the pending openLibrary IPC returns its tree.
+      void serializeNavigation(async () => {
+        if (ev.path === runtime.libraryRoot) $('#library-watch-warning').hidden = false
+      })
+      return
+    }
+    if (ev.event === 'index') {
+      if (!isInLibrary(ev.path)) return
+      // A save already owns the current editor state. Do not queue disk reads
+      // or a directory scan just to reflect its tags and references.
+      void refreshTags()
+      if (ev.path !== runtime.libraryRoot) void refreshBacklinks(runtime.currentFile)
+      return
+    }
     fsEvents.set(ev.path, ev)
     if (fsTimer) clearTimeout(fsTimer)
     fsTimer = window.setTimeout(() => {
       fsTimer = null
       const pending = [...fsEvents.values()]
       fsEvents.clear()
+      // The index is already up to date. A slow directory refresh must not
+      // hold back tag counts or the results of the current filter.
+      void refreshTags()
       void serializeNavigation(async () => {
         if (runtime.libraryRoot) await tree.refresh()
         for (const event of pending) {
@@ -1527,7 +1624,6 @@ function setupFsWatch() {
             previewScroll.scrollTop = scroll
           } catch { /* A later unlink event or activation handles a vanished file. */ }
         }
-        if (getState().sidebarTab === 'tags') await renderTags()
         void refreshBacklinks(runtime.currentFile)
       }).catch(error => showDocumentError('文件变化处理失败', error))
     }, 300)
@@ -1613,7 +1709,8 @@ async function boot() {
   editor.docNamesProvider = () => window.mdr.indexListNames()
   applyFocusModes()
   editor.setTypewriter(getState().typewriter)
-  setupFocusHighlight(previewScroll, preview)
+  setupFocusHighlight(previewScroll, preview, editor)
+  setupReadingFind(previewScroll, preview)
   setupEditorCallbacks()
   setupUpdater(() => serializeNavigation(saveAllDocuments))
   setupPreviewScroll()
@@ -1673,11 +1770,12 @@ async function boot() {
     void openFile(p)
   })
 
-  window.addEventListener('resize', applyLayout)
+  const reflowChat = () => positionPanes(() => keepReadingPosition(applyLayout))
+  setupChatWorkspace(editor, reflowChat)
+  window.addEventListener('resize', () => chatPane ? reflowChat() : applyLayout())
 
   positionPanes = setupSync(editor, previewScroll, () => {
-    const c = getState().collapsed
-    return !c.editor && !c.preview
+    return !editorPane.classList.contains('pane-collapsed') && !previewPane.classList.contains('pane-collapsed')
   })
 
   tree.onOpenFile = (p, newTab) => void openFile(p, { newTab })
@@ -1703,6 +1801,12 @@ async function boot() {
       }
       return p === oldPath ? newPath : null
     }
+    const remapped = remap(runtime.currentFile)
+    // rename synchronously redraws the tabs and persists the session.
+    if (remapped) {
+      runtime.currentFile = remapped
+      session.lastFile = remapped
+    }
     tabs.rename(oldPath, newPath, isDir)
     const folds = getState().foldedHeadingsByPath
     for (const [key, ids] of Object.entries(folds)) {
@@ -1711,14 +1815,9 @@ async function boot() {
       folds[target] = ids
       delete folds[key]
     }
-    const cur = runtime.currentFile
-    const remapped = remap(cur)
-    if (cur && remapped) {
-      runtime.currentFile = remapped
+    if (remapped) {
       outline.build(remapped)
       editor.setPath(remapped)
-      session.lastFile = remapped
-      persistSession()
       tree.markSelected(remapped)
       const name = remapped.split('/').pop() ?? remapped
       fileTitle.textContent = name
@@ -1739,6 +1838,7 @@ async function boot() {
 
   const filterInput = $('#tree-filter-input') as HTMLInputElement
   filterInput.addEventListener('input', () => tree.setFilter(filterInput.value))
+  tree.onSearchLibrary = () => openAdvancedSearch(documentTools, openSearchResult, filterInput.value)
 
   applyLayout()
   setSidebarTab(getState().sidebarTab)
