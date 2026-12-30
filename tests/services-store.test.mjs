@@ -58,19 +58,22 @@ try {
   console.log('PASS model probes bind saved keys to the original provider and URL, and never save draft inputs or broadcast output')
   await invoke('save',{...settings,scope:'diagram',plantumlUrl:'https://kroki.io',diagramProvider:'kroki',endpoint:'https://stale.example/v1',provider:'ollama',model:'stale',clearKey:true})
   const afterDiagram = await invoke('get');assert.equal(afterDiagram.endpoint,settings.endpoint);assert.equal(afterDiagram.provider,'compatible');assert.equal(afterDiagram.hasKey,true);assert.equal(afterDiagram.diagramProvider,'kroki')
-  await invoke('save',{...settings,scope:'model',model:'updated',plantumlUrl:'https://stale.example/plantuml'})
+  await invoke('save',{...settings,scope:'model',model:'updated',maxTokens:16384,plantumlUrl:'https://stale.example/plantuml'})
   const afterModel=await invoke('get');assert.equal(afterModel.plantumlUrl,'https://kroki.io');assert.equal(afterModel.diagramProvider,'kroki');assert.equal(afterModel.model,'updated');assert.equal(afterModel.hasKey,true)
   const documentQuestion = { ...request, action: 'chat', text: '# Document', question: 'Why?' }
-  await assert.rejects(() => invoke('model', { ...documentQuestion, confirmedModel: settings.model }), /模型已更换，未发送全文/)
+  await assert.rejects(() => invoke('model', documentQuestion), /请重新确认发送/)
+  await assert.rejects(() => invoke('model', { ...documentQuestion, confirmedModel: settings.model }), /模型已更换，未发送/)
   assert.equal(await invoke('model', { ...documentQuestion, confirmedModel: afterModel.model }), 'test output')
   assert.equal(await invoke('model', request), 'test output')
-  console.log('PASS a model switch invalidates only stale full-text approvals on the same endpoint')
+  console.log('PASS all chat requests require the approved model on the approved endpoint')
   restart();assert.equal((await invoke('get')).diagramProvider,'kroki');assert.equal((await invoke('get')).hasKey,true)
+  assert.equal((await invoke('get')).maxTokens, 16384)
   console.log('PASS independent settings scopes preserve unrelated configuration and encrypted credentials across restart')
   await assert.rejects(() => invoke('save', { ...settings, scope: 'credential', endpoint: 'https://stale.example/v1' }), /已变更/)
   const cleared = await invoke('save', { ...settings, scope: 'credential' })
   assert.equal(cleared.hasKey, false)
   assert.equal(cleared.model, 'updated')
+  assert.equal(cleared.maxTokens, 16384)
   assert.equal(cleared.diagramProvider, 'kroki')
   restart()
   assert.equal((await invoke('get')).hasKey, false)
@@ -79,6 +82,67 @@ try {
   console.log('PASS encrypted key is bound to the original provider and endpoint')
   available=false;await invoke('save',{...settings,key:'session-secret',rememberKey:true});assert.equal((await invoke('get')).keyStorage,'session');assert.ok(!(await readFile(path.join(temp,'services.json'),'utf8')).includes('session-secret'));restart();assert.equal((await invoke('get')).hasKey,false)
   console.log('PASS an unavailable secure vault uses session memory without plaintext fallback')
+  for (const provider of ['compatible', 'ollama']) {
+    const local = { ...settings, provider }
+    await invoke('save', local)
+    const question = { ...documentQuestion, destination: local, confirmedModel: local.model }
+    const ollama = provider === 'ollama'
+    for (const streaming of [true, false]) {
+      for (const content of ['', '已收到的文字']) {
+        chunks.length = 0
+        const reasoning = 'private-reasoning'
+        const message = ollama ? { thinking: reasoning, content } : { reasoning_content: reasoning, content }
+        const obj = ollama ? { message, done: true, done_reason: 'length' }
+          : { choices: [{ [streaming ? 'delta' : 'message']: message, finish_reason: 'length' }] }
+        const data = JSON.stringify(obj)
+        globalThis.fetch = async () => new Response(!streaming || ollama ? data : 'data: ' + data + '\n\ndata: [DONE]\n\n',
+          { headers: { 'Content-Type': !streaming ? 'application/json' : ollama ? 'application/x-ndjson' : 'text/event-stream' } })
+        await assert.rejects(() => invoke('model', question), content ? /长度上限.*截断/ : /长度上限.*思考/)
+        assert.equal(chunks.map(c => c.text).join(''), content)
+        assert.ok(!JSON.stringify(chunks).includes(reasoning))
+        if (streaming && !content) assert.ok(chunks.some(c => c.thinking))
+      }
+    }
+  }
+  console.log('PASS length limits preserve partial text and flag empty answers for SSE, NDJSON and JSON without forwarding reasoning')
+  await invoke('save', { ...settings, maxTokens: 12000 })
+  let release
+  const pending = new Promise(resolve => { release = resolve })
+  globalThis.fetch = async (_url, options) => {
+    const body = JSON.parse(options.body)
+    if (body.max_tokens === 12000) await pending
+    else assert.equal(body.max_tokens, 32)
+    return new Response('{"choices":[{"message":{"content":"ok"}}]}', { headers: { 'Content-Type': 'application/json' } })
+  }
+  const answer = invoke('model', request)
+  await assert.rejects(() => invoke('model', request), /正在进行/)
+  try { await invoke('test-model', probe) } finally { release() }
+  assert.equal(await answer, 'ok')
+  console.log('PASS a connection test has an independent slot while another generation is rejected')
+  // Observe deadline extensions without making this test sleep for 90 seconds.
+  const originalTimer = globalThis.setTimeout
+  let renewals = 0
+  try {
+    globalThis.setTimeout = (fn, delay, ...args) => {
+      const timer = originalTimer(fn, delay, ...args)
+      if (delay === 90000) timer.refresh = () => { renewals++; return timer }
+      return timer
+    }
+    const events = [': keep-alive', 'data: {"choices":[{"delta":{"reasoning_content":"hidden"}}]}',
+      'data: {"choices":[{"delta":{"reasoning_content":"hidden"}}]}', 'data: {"choices":[{"delta":{"content":"ready"}}]}', 'data: [DONE]']
+    globalThis.fetch = async () => new Response(new ReadableStream({
+      start(controller) {
+        for (const line of events) controller.enqueue(new TextEncoder().encode(line + '\n\n'))
+        controller.close()
+      },
+    }), { headers: { 'Content-Type': 'text/event-stream' } })
+    chunks.length = 0
+    assert.equal(await invoke('model', request), 'ready')
+    assert.equal(renewals, 3)
+    assert.equal(chunks.filter(c => c.thinking).length, 1)
+    assert.ok(!JSON.stringify(chunks).includes('hidden'))
+  } finally { globalThis.setTimeout = originalTimer }
+  console.log('PASS only model progress renews the idle timeout and the thinking indicator is sent once')
   await assert.rejects(()=>invoke('get',undefined,{...event,senderFrame:{url:'app://local/index.html'}}),/仅主窗口/)
   await assert.rejects(()=>invoke('get',undefined,{...event,senderFrame:event.sender.mainFrame={url:'https://evil.example'}}),/不可信/)
   console.log('PASS child frames and untrusted origins cannot invoke secret services')

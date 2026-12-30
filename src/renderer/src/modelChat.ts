@@ -6,7 +6,7 @@ import { renderModelMarkdown } from './modelMarkdown'
 import { formatShortcut } from './platform'
 import { surfaceButton as button, modelConnectionLabel, copyModelText } from './modelSurface'
 import type { DocumentToolsContext } from './documentTools'
-import type { ConfirmedModel, ModelMessage } from '../../shared/services'
+import { sameModelDestination, type ConfirmedModel, type ModelMessage } from '../../shared/services'
 import '../styles/modelChat.css'
 
 const referenceLimit = 20000
@@ -72,7 +72,17 @@ export function modelChatGuide(ctx: DocumentToolsContext, path: string, onDocume
   return handle
 }
 
-export function modelChatPanel(ctx: DocumentToolsContext, source: ChatSource, onClose: () => void, task = createModelSession()) {
+/** One grant per window. A change invalidates even a prompt still awaiting a reply. */
+export class SelectionConsent {
+  target?: ConfirmedModel
+  revision = 0
+  clear() { this.target = undefined; this.revision++ }
+  allows(target: ConfirmedModel) {
+    return this.target?.model === target.model && sameModelDestination(this.target, target)
+  }
+}
+
+export function modelChatPanel(ctx: DocumentToolsContext, source: ChatSource, onClose: () => void, task = createModelSession(), consent = new SelectionConsent()) {
   const selection = source.action === 'document' ? undefined : source
   const filename = source.path.split('/').pop()
   let disposed = false, pending = false, confirming = false, history: ModelMessage[] = [], lastOutput = '', lastSuccess = false, applying = false
@@ -137,56 +147,83 @@ export function modelChatPanel(ctx: DocumentToolsContext, source: ChatSource, on
   const ask = async () => {
     if (disposed || confirming || pending || applying || !question.value.trim() || source.text.length > referenceLimit) return
     if (ctx.path() !== source.path) { handle.close(); return }
-    const prompt = question.value.trim(), before = history.slice()
-    let confirmed: ConfirmedModel | undefined
-    if (!selection) {
-      const stale = () => {
-        if (disposed || ctx.path() !== source.path) return true
+    const draft = question.value, prompt = draft.trim(), before = history.slice()
+    const revision = consent.revision
+    const stale = () => {
+      if (disposed || ctx.path() !== source.path) return true
+      if (selection) {
+        if (consent.revision === revision) return false
+        status.textContent = '模型已更换，未发送。请重新确认发送。'
+      } else {
         if (ctx.content() === source.text) return false
         status.textContent = '文档已修改，请点击「新对话」重新引用全文。'
-        return true
       }
+      return true
+    }
+    if (stale()) return
+    let confirmed: ConfirmedModel
+    confirming = true; status.textContent = '正在确认发送范围…'; update()
+    try {
+      const { provider, endpoint, model } = await window.mdr.serviceSettings()
       if (stale()) return
-      confirming = true; status.textContent = '正在确认发送范围…'; update()
-      try {
-        const { provider, endpoint, model } = await window.mdr.serviceSettings()
-        if (disposed) return
-        if (!endpoint || !model) { status.textContent = '请先在「模型连接」中配置服务。'; return }
-        const approved = await window.mdr.confirm({
+      if (!endpoint || !model) { status.textContent = '请先在「模型连接」中配置服务。'; return }
+      confirmed = { provider, endpoint, model }
+      if (!selection || !consent.allows(confirmed)) {
+        const target = `${new URL(endpoint).host}（${model}）`
+        const approved = await window.mdr.confirm(selection ? {
+          title: '发送选文？', okLabel: '发送选文',
+          message: `将选文（${source.text.length} 个字符）${before.length ? '、问题和本次对话' : '和问题'}发送至 ${target}？\n在此窗口使用该模型时，后续选文问询将直接发送。`,
+        } : {
           title: '发送全文？', okLabel: '发送全文',
-          message: `将《${filename}》的 Markdown 全文（${source.text.length} 个字符，含文档属性和注释）、问题和本次对话发送至 ${new URL(endpoint).host}（${model}）？`,
+          message: `将《${filename}》的 Markdown 全文（${source.text.length} 个字符，含文档属性和注释）、问题和本次对话发送至 ${target}？`,
         })
-        if (!approved) { status.textContent = '已取消发送，问题已保留。'; return }
         if (stale()) return
-        confirmed = { provider, endpoint, model }
-        quote.open = false
-      } catch {
-        status.textContent = '无法确认模型连接，未发送全文。请重试。'
-        return
-      } finally {
-        confirming = false
-        if (!disposed) { update(); question.focus() }
+        if (!approved) { status.textContent = '已取消发送，问题已保留。'; return }
+        if (selection) consent.target = confirmed
+        else quote.open = false
       }
+    } catch {
+      status.textContent = '无法确认模型连接，未发送。请重试。'
+      return
+    } finally {
+      confirming = false
+      if (!disposed) { update(); question.focus() }
     }
     let trimmed = false
     while (before.length > 18 || before.reduce((n, m) => n + m.content.length, 0) > 40000) { before.splice(0, 2); trimmed = true }
-    pending = true; lastSuccess = false; lastOutput = ''; update()
+    pending = true; lastSuccess = false; lastOutput = ''; question.value = ''; update()
     const user = element('article', '', 'model-message user'); user.append(element('small', '你'), element('p', prompt))
     const answer = element('article', '', 'model-message assistant'), body = element('div', '正在生成…', 'model-answer md-preview')
     answer.append(element('small', '墨页 AI'), body); messages.append(user, answer); messages.scrollTop = messages.scrollHeight
-    status.textContent = trimmed ? '较早的对话已从本次上下文中移除。正在生成…' : '正在生成…'
+    const contextHint = trimmed ? '较早的对话已从本次上下文中移除。' : ''
+    status.textContent = contextHint + '正在生成…'
     const paint = () => {
       renderTimer = undefined
       if (!disposed) { const nearBottom = messages.scrollHeight - messages.scrollTop - messages.clientHeight < 90; renderModelMarkdown(body, lastOutput); if (nearBottom) messages.scrollTop = messages.scrollHeight }
     }
     try {
-      lastOutput = await task.run({ action: 'chat', text: source.text, question: prompt, history: before }, text => { lastOutput = text; if (!renderTimer) renderTimer = setTimeout(paint, 100) }, confirmed)
+      lastOutput = await task.run({ action: 'chat', text: source.text, question: prompt, history: before }, text => {
+        if (!lastOutput.trim() && text.trim()) status.textContent = contextHint + '正在生成…'
+        lastOutput = text
+        if (!renderTimer) renderTimer = setTimeout(paint, 100)
+      }, confirmed, () => {
+        status.textContent = contextHint + '思考中…'
+        body.textContent = '正在等待正文…'
+      })
       if (disposed) return
       clearTimeout(renderTimer); paint(); lastSuccess = true
       history = lastOutput.length <= 20000 ? [...before, { role: 'user', content: prompt }, { role: 'assistant', content: lastOutput }] : []
-      question.value = ''; status.textContent = lastOutput.length <= 20000 ? '已完成，可以继续追问。回答仅保留在本次窗口中。' : '已完成。回答较长，下次提问将只使用引用内容，不携带此前对话。'
+      status.textContent = lastOutput.length <= 20000 ? '已完成，可以继续追问。回答仅保留在本次窗口中。' : '已完成。回答较长，下次提问将只使用引用内容，不携带此前对话。'
     } catch (e) {
-      if (!disposed) { clearTimeout(renderTimer); paint(); status.textContent = e instanceof Error ? e.message : '请求失败，请重试'; answer.classList.add('incomplete'); if (!lastOutput) body.textContent = '本次未收到回答。可以重试，问题已保留。' }
+      if (disposed) return
+      clearTimeout(renderTimer); paint()
+      question.value = draft
+      const message = e instanceof Error ? e.message : '请求失败，请重试。'
+      status.textContent = message
+      answer.classList.add('incomplete')
+      // This label stays with the turn even when copying or retrying changes the status.
+      if (lastOutput.trim()) answer.append(element('small', message.includes('截断') ? '回答已截断' : '回答未完成'))
+      else { lastOutput = ''; body.textContent = message.includes('长度上限') ? message : '本次未收到回答。可以重试，问题已保留。' }
     } finally { pending = false; if (!disposed) update() }
   }
   question.oninput = update

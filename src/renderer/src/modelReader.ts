@@ -3,7 +3,7 @@ import { element } from './toolDialog'
 import { captureModelSelection, placeSelectionSurface, type ModelSelection } from './modelSelection'
 import { surfaceButton as button } from './modelSurface'
 import { translationPopover } from './translation'
-import { modelChatGuide, modelChatPanel, type ChatSource } from './modelChat'
+import { modelChatGuide, modelChatPanel, SelectionConsent, type ChatSource } from './modelChat'
 import { onPreviewRendered } from './preview'
 import type { DocumentToolsContext } from './documentTools'
 import type { createModelSession } from './modelClient'
@@ -23,6 +23,7 @@ export function openSelectionAction(action: SelectionAction) {
 }
 export function registerModelPlugin(ctx: DocumentToolsContext, clearEditorSelection: () => void) {
   const sessions = new Map<string, () => ReturnType<typeof createModelSession>>()
+  const consent = new SelectionConsent()
   let last: ModelSelection | undefined, toolbar: HTMLElement | undefined
   let lastAuto: ModelSelection | undefined, dragging = false
   let popup: { close(): void; path: string } | undefined
@@ -56,7 +57,7 @@ export function registerModelPlugin(ctx: DocumentToolsContext, clearEditorSelect
   const openChat = (source: ChatSource) => {
     if (!enabled(CHAT)) return
     clearToolbar(); popup?.close(); chat?.close()
-    chat = modelChatPanel(ctx, source, () => { chat = undefined }, sessions.get(CHAT)!())
+    chat = modelChatPanel(ctx, source, () => { chat = undefined }, sessions.get(CHAT)!(), consent)
   }
   const showChat = (source: ModelSelection | undefined, action: 'explain' | 'summarize' = 'explain') => {
     if (!enabled(CHAT)) return
@@ -103,7 +104,9 @@ export function registerModelPlugin(ctx: DocumentToolsContext, clearEditorSelect
     if (chat) chat.focus()
     else chat = modelChatGuide(ctx, path, openChat, () => { chat = undefined })
   })
-  window.mdr.onModelDestinationChanged?.(() => {
+  window.mdr.onModelDestinationChanged?.(onlyModel => {
+    consent.clear()
+    if (onlyModel) return
     clearTimeout(selectionTimer); dragging = false
     last = undefined; lastAuto = undefined
     clearToolbar(); popup?.close(); chat?.close()
@@ -159,7 +162,7 @@ export function registerModelPlugin(ctx: DocumentToolsContext, clearEditorSelect
   onPluginStateChange(() => {
     clearToolbar()
     if (!enabled(TRANSLATE)) popup?.close()
-    if (!enabled(CHAT)) chat?.close()
+    if (!enabled(CHAT)) { consent.clear(); chat?.close() }
     const label = enabled(CHAT) ? 'AI 问询：解释选文或打开侧栏引用全文' : '在插件中心启用 AI 问询'
     launcher.setAttribute('aria-label', label)
     launcher.dataset.tooltip = label
@@ -169,7 +172,7 @@ export function registerModelPlugin(ctx: DocumentToolsContext, clearEditorSelect
     const id = translation ? TRANSLATE : CHAT
     registerBundledPlugin(id, { id, name: translation ? '划词翻译' : 'AI 问询', version: translation ? '1.1.0' : '1.2.0', author: 'Inkleaf', category: '阅读',
       description: translation ? '选中文字，就近打开翻译浮窗；支持多语言、复制和安全替换。' : '解释和总结选文，或围绕全文连续提问。支持 Markdown、公式和按需加载图片。',
-      usage: translation ? '在阅读视图或编辑器选中文字，点击「翻译」。使用应用级「模型连接」，可在划词翻译设置中开启选中即译。' : '在阅读视图或编辑器选中文字后点击「解释」或「总结」。无选文时点击「问询」可引用全文，每次确认后才会发送给已配置的模型服务。',
+      usage: translation ? '在阅读视图或编辑器选中文字，点击「翻译」。使用应用级「模型连接」，可在划词翻译设置中开启选中即译。' : '选中文字后点击「解释」或「总结」。此窗口首次发送选文或更换服务、模型后会请你确认。无选文时点击「问询」可引用全文，每次发送前都会确认。',
       permissions: ['commands', 'model'], contributes: { commands: translation ? [{ id: `${id}.translate`, title: '翻译选中文字' }, { id: `${id}.settings`, title: '划词翻译设置…' }] : [{ id: `${id}.explain`, title: '解释选中文字' }, { id: `${id}.summarize`, title: '总结选中文字' }] },
       changelog: [
         ...(translation ? [] : [{ version: '1.2.0', notes: '可主动引用全文，预览原文并确认发送后提问。' }]),

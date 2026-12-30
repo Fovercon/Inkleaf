@@ -12,8 +12,8 @@ const api = {
   testDiagramService: (input: { url: string; provider: DiagramProvider }): Promise<void> => ipcRenderer.invoke(CH.diagramTest, input),
   testModelService: (input: ModelConnectionInput): Promise<void> => ipcRenderer.invoke(CH.modelTest, input),
   runModel: (request: BoundModelRequest): Promise<string> => ipcRenderer.invoke(CH.modelRun, request),
-  onModelDestinationChanged: (cb: () => void) => {
-    const handler = () => cb()
+  onModelDestinationChanged: (cb: (onlyModel: boolean) => void) => {
+    const handler = (_e: Electron.IpcRendererEvent, onlyModel: boolean) => cb(onlyModel)
     ipcRenderer.on(CH.modelDestinationChanged, handler); return () => ipcRenderer.removeListener(CH.modelDestinationChanged, handler)
   },
   cancelModel: (id: string): Promise<void> => ipcRenderer.invoke(CH.modelCancel, id),
