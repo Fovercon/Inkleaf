@@ -2,12 +2,20 @@
 export type ModelAction = 'explain' | 'translate' | 'summarize' | 'chat'
 export interface ModelMessage { role: 'user' | 'assistant'; content: string }
 export type DiagramProvider = 'plantuml' | 'kroki'
+export const MAX_OUTPUT_TOKENS = 131072
+export function validateOutputLimit(value?: number): number | undefined {
+  if (value !== undefined && (!Number.isInteger(value) || value < 1 || value > MAX_OUTPUT_TOKENS)) {
+    throw new Error(`输出上限须为 1–${MAX_OUTPUT_TOKENS} 的整数，留空使用服务默认值。`)
+  }
+  return value
+}
 export interface ServiceSettings {
   plantumlUrl: string
   diagramProvider?: DiagramProvider
   provider: 'compatible' | 'ollama'
   endpoint: string
   model: string
+  maxTokens?: number
   hasKey: boolean
   keyStorage: 'encrypted' | 'session' | 'none'
   secureStorage: boolean
@@ -20,6 +28,8 @@ export interface ServiceSettingsInput {
   provider: 'compatible' | 'ollama'
   endpoint: string
   model: string
+  /** Omitted to let the provider choose its output limit. */
+  maxTokens?: number
   key?: string
   clearKey?: boolean
   rememberKey?: boolean
@@ -33,7 +43,7 @@ export function sameModelDestination(a: ModelDestination, b: ModelDestination): 
 export interface ModelRequest { id: string; action: ModelAction; text: string; language?: string; question?: string; history?: ModelMessage[] }
 export interface BoundModelRequest extends ModelRequest {
   destination: ModelDestination
-  /** Full-document consent is specific to this turn, even on the same service. */
+  /** Chat requests must match the model approved for the selection or document. */
   confirmedModel?: string
 }
-export interface ModelChunk { id: string; text: string }
+export interface ModelChunk { id: string; text: string; thinking?: boolean }
