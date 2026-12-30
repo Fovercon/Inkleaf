@@ -28,7 +28,8 @@ async function launch() {
 }
 app.whenReady().then(async () => {
   await fs.mkdir(root, { recursive: true }); await fs.mkdir(app.getPath('userData'), { recursive: true })
-  await fs.writeFile(file, '# Note\nfirst\n')
+  await fs.writeFile(file, '# Earlier\n')
+  await documentHistory().write(file, '# Note\nfirst\n')
   await fs.writeFile(path.join(app.getPath('userData'), 'session.json'), JSON.stringify({ libraryRoot: root, lastFile: file }))
   // Observe actual requests, including duplicates that wouldn't change the final result count.
   const requests = [], handle = ipcMain.handle
@@ -38,27 +39,21 @@ app.whenReady().then(async () => {
   }
   try { registerIpc() } finally { ipcMain.handle = handle }
   const confirmations = []
+  const prompts = [], refusedTitles = new Set()
   ipcMain.removeHandler('dialog:confirm'); ipcMain.handle('dialog:confirm', (_event, options) => {
     confirmations.push(options.title)
-    return true
+    prompts.push(options)
+    return !refusedTitles.has(options.title)
   })
   ipcMain.handle('update:getState', () => ({ status: 'idle', currentVersion: 'test' }))
   ipcMain.handle('plugins:list', () => [])
   await launch()
   await run(`__knowledge.editor.typeText('changed '); __knowledge.saveAllDocuments()`)
-  await command('document-history')
-  assert.equal(await run(`document.querySelectorAll('.history-list button').length`), 2)
-  assert.equal(await run("document.querySelector('.history-dialog .tool-primary').hidden"),true)
-  await run(`document.querySelectorAll('.history-list button')[1].click()`); await ready()
-  assert.match(await run(`document.querySelector('.tool-diff').textContent`), /changed/)
-  assert.equal(await run("document.querySelectorAll('.history-list button[aria-pressed=true]').length"), 1)
-  assert.match(await run("document.querySelector('.tool-diff .added').textContent"), /changed/)
-  assert.equal(await run("document.querySelector('.history-dialog .tool-primary').hidden"),false)
-  await click('恢复所选版本'); await ready()
-  assert.equal(await fs.readFile(file, 'utf8'), '# Note\nfirst\n')
-  assert.equal(await run('__knowledge.editor.getContent()'), '# Note\nfirst\n')
-  check('real renderer + IPC history preview and restore keep disk/editor consistent')
-  await run(`document.querySelectorAll('.history-list button')[1].click()`); await ready()
+  await require('./history-review-checks.cjs')({
+    history: documentHistory(), file, window, run, click, until, ready, command, check, prompts, refusedTitles,
+  })
+  await run(`document.querySelectorAll('.history-list button')[1].click()`)
+  await until('!document.querySelector(".history-dialog .tool-primary").hidden')
   await fs.writeFile(file, 'external change')
   await click('恢复所选版本'); await ready()
   assert.equal(await fs.readFile(file, 'utf8'), 'external change')
