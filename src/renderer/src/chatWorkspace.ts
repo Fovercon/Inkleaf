@@ -28,9 +28,9 @@ export function openChatWorkspace(path: string, origin?: SourcePane) {
   const view = editor.view
   const primary = origin ?? (view?.hasFocus ? 'editor' : 'preview')
   const previewTop = scroll.scrollTop
-  // CodeMirror can remeasure wrapped lines after a width change. Its anchor
-  // is applied after measurement, unlike a scrollTop assignment during layout.
-  const editorScroll = view?.dom.offsetWidth ? view.scrollSnapshot() : undefined
+  // Offscreen line heights are estimates. Restore the visible text, even
+  // when rewrapping changes how tall the editor thinks earlier lines are.
+  const editorScroll = view?.dom.offsetWidth ? captureEditorScroll(view) : undefined
   const doc = view?.state.doc, width = innerWidth
   const selection = window.getSelection()
   const excerpt = origin === 'preview' && selection?.rangeCount && !selection.isCollapsed &&
@@ -59,7 +59,7 @@ export function openChatWorkspace(path: string, origin?: SourcePane) {
     if (editor.currentPath !== path || view?.state.doc !== doc) return
     if (!moved && width === innerWidth) {
       scroll.scrollTop = previewTop
-      if (view && editorScroll && view.dom.offsetWidth) view.dispatch({ effects: editorScroll })
+      if (view?.dom.offsetWidth) editorScroll?.()
     }
     if (restore && !moved && selection && excerpt && !excerpt.collapsed && preview.contains(excerpt.commonAncestorContainer)) {
       const { startContainer, startOffset, endContainer, endOffset } = excerpt
@@ -67,5 +67,25 @@ export function openChatWorkspace(path: string, origin?: SourcePane) {
       else selection.setBaseAndExtent(startContainer, startOffset, endContainer, endOffset)
       if (selection.rangeCount) restored.add(selection.getRangeAt(0))
     }
+  }
+}
+
+function captureEditorScroll(view: NonNullable<EditorPane['view']>) {
+  const scroller = view.scrollDOM
+  const width = scroller.clientWidth
+  const first = view.lineBlockAtHeight(scroller.scrollTop + 8).from
+  const lineOffset = () => {
+    const box = view.coordsAtPos(first)
+    return box && box.top - scroller.getBoundingClientRect().top
+  }
+  const offset = lineOffset()
+  const snapshot = view.scrollSnapshot()
+  return () => {
+    view.dispatch({ effects: snapshot })
+    // coordsAtPos flushes pending CodeMirror measurement, including the
+    // snapshot, before we correct any remaining on-screen displacement.
+    if (offset == null || width !== scroller.clientWidth) return
+    const current = lineOffset()
+    if (current != null && Math.abs(current - offset) > 1) scroller.scrollTop += current - offset
   }
 }

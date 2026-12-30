@@ -92,15 +92,32 @@ module.exports = async function checkChatWorkspace({ window, run, until, edit, s
     v.dispatch({selection:{anchor:line.from, head:line.from+5},scrollIntoView:true})
   })()`)
   await pause(450)
+  // Compare actual text positions. Wrapped lines outside the virtual viewport
+  // can change their estimated height without moving the text on screen.
+  const textPosition = () => run(`(() => {
+    const view = __features.editor.view, scroller = view.scrollDOM
+    const top = scroller.getBoundingClientRect().top
+    const first = view.lineBlockAtHeight(scroller.scrollTop + 8)
+    const selection = view.coordsAtPos(view.state.selection.main.from)
+    return { first: first.from, offset: scroller.scrollTop - first.top,
+      selectionY: selection && selection.top - top, height: scroller.clientHeight }
+  })()`)
   const before = await read(), selection = await run('__features.editor.sourceSelection()')
+  const start = await textPosition()
   assert.ok(before.editorTop > 0 && before.previewTop > 0, JSON.stringify(before))
   await launch(); await finishChat()
   const active = await read()
   assert.ok(active.editor >= 420 && active.preview === 0 && active.fits, JSON.stringify(active))
   await closeChat(); await pause(350)
   assert.deepEqual(await run('__features.editor.sourceSelection()'), selection)
-  const after = await read()
-  assert.ok(Math.abs(before.editorTop - after.editorTop) <= 2 && Math.abs(before.previewTop - after.previewTop) <= 2, JSON.stringify({before, after}))
+  const after = await read(), end = await textPosition()
+  const positions = JSON.stringify({before, after, start, end})
+  assert.equal(end.first, start.first, positions)
+  assert.ok(Math.abs(start.offset - end.offset) <= 2, positions)
+  assert.ok([start, end].every(p => p.selectionY != null && p.selectionY >= 0 && p.selectionY < p.height), positions)
+  assert.ok(Math.abs(start.selectionY - end.selectionY) <= 2, positions)
+  assert.ok(Math.abs(before.previewTop - after.previewTop) <= 2, positions)
+  console.log('Restored editor and preview', positions)
   assert.equal(await run('__features.editor.getContent()'), note + '尚未保存')
   assert.deepEqual(await layout(), settings)
   check('an editor question keeps its source pane, editor range, unsaved changes and both scroll offsets')
