@@ -34,7 +34,7 @@ async function focusTestWindow() {
 }
 async function launch() {
   const booted = new Promise(resolve => ipcMain.once('app:renderer-ready', resolve))
-  window = new BrowserWindow({ show: false, width: 1600, height: 1000, webPreferences: { preload: path.join(temporary, 'preload.cjs'), sandbox: true, contextIsolation: true, backgroundThrottling: false } })
+  window = new BrowserWindow({ show: false, width: 1600, height: 1000, enableLargerThanScreen: true, webPreferences: { preload: path.join(temporary, 'preload.cjs'), sandbox: true, contextIsolation: true, backgroundThrottling: false } })
   window.webContents.on('console-message', (_e, level, message) => { if (level >= 2 && !message.includes('Electron Security Warning')) console.log('[renderer]', message) })
   window.webContents.session.protocol.interceptBufferProtocol('https',(_details,callback)=>{imageRequests++;callback({mimeType:'image/png',data:require('node:fs').readFileSync(path.join(process.cwd(),'build/inkleaf-icon.png'))})})
   await window.loadFile(path.join(temporary, 'index.html')); await booted
@@ -43,6 +43,8 @@ async function launch() {
 app.whenReady().then(async () => {
   await fs.mkdir(path.join(process.cwd(),'verify'),{recursive:true})
   const svg = await fs.readFile(path.join(process.cwd(), 'tests/fixtures/plantuml-sequence.svg'), 'utf8')
+  let finishLimited
+  const longReply = '这是模拟服务生成的长回答。'.repeat(400) + '回答完毕'
   server = http.createServer(async (req, res) => {
     requests++
     if (mode === 'diagram-error' && req.url.includes('/svg/')) { res.writeHead(503); res.end(); return }
@@ -55,6 +57,17 @@ app.whenReady().then(async () => {
     if (mode === 'slow') { res.writeHead(200, { 'Content-Type': 'text/event-stream' }); res.write('data: {"choices":[{"delta":{"content":"partial"}}]}\n\n'); return }
     if (req.url === '/api/chat') { res.writeHead(200, { 'Content-Type': 'application/x-ndjson' }); res.write('{"message":{"content":"本地"},"done":false}\n'); res.end('{"message":{"content":"总结"},"done":true}\n'); return }
     res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+    if (mode === 'limited') {
+      res.write('data: {"choices":[{"delta":{"reasoning_content":"private-reasoning"}}]}\n\n')
+      finishLimited = content => res.end('data: ' + JSON.stringify({ choices: [{ delta: { content }, finish_reason: 'length' }] }) + '\n\ndata: [DONE]\n\n')
+      return
+    }
+    if (mode === 'long') {
+      const reasoning = { choices: [{ delta: { reasoning_content: 'hidden'.repeat(1200) } }] }
+      const answer = { choices: [{ delta: { content: longReply }, finish_reason: 'stop' }] }
+      res.end('data: ' + JSON.stringify(reasoning) + '\n\ndata: ' + JSON.stringify(answer) + '\n\ndata: [DONE]\n\n')
+      return
+    }
     const reply = mode === 'rich' ? '**解释**\n\n公式 $E=mc^2$。\n\n![示意图](https://example.com/figure.png)\n\n![本地](file:///etc/passwd)\n\n<script>window.bad=1</script>' : '解释：你好'
     const bytes = Buffer.from('data: ' + JSON.stringify({choices:[{delta:{content:reply}}]}) + '\n\ndata: [DONE]\n\n')
     res.write(bytes.subarray(0, 56)); setTimeout(() => res.end(bytes.subarray(56)), 20)
@@ -64,10 +77,14 @@ app.whenReady().then(async () => {
   await fs.writeFile(file, '# Note\nSome selected text.\n')
   await fs.writeFile(path.join(app.getPath('userData'), 'session.json'), JSON.stringify({ libraryRoot: root, lastFile: file }))
   registerIpc(); registerServiceIpc()
-  const documentPrompts = []
-  let approveDocument = false
+  const documentPrompts = [], selectionPrompts = []
+  let approveDocument = false, approveSelection = false
   ipcMain.removeHandler('dialog:confirm')
   ipcMain.handle('dialog:confirm', (_event, options) => {
+    if (options.okLabel === '发送选文') {
+      selectionPrompts.push(options)
+      return typeof approveSelection === 'function' ? approveSelection() : approveSelection
+    }
     if (options.okLabel !== '发送全文') return true
     documentPrompts.push(options)
     return typeof approveDocument === 'function' ? approveDocument() : approveDocument
@@ -105,11 +122,13 @@ app.whenReady().then(async () => {
       !document.querySelector('.ai-chat-panel :is(textarea, .model-source, .model-message), .selection-actions')`))
     assert.ok(await run(`['.model-chat-guide h2', '.ai-chat-panel .model-surface-header > strong'].every(selector =>
       getComputedStyle(document.querySelector(selector)).fontFamily === getComputedStyle(document.querySelector('#settings-heading')).fontFamily)`))
+    await until(`document.querySelector('.model-chat-guide .model-primary:enabled')`)
   }
   await askWithoutSelection()
-  await until(`document.querySelector('.ai-chat-panel .model-connection')?.textContent.includes('配置服务')`)
+  assert.match(await run(`document.querySelector('.ai-chat-panel .model-connection').textContent`), /尚未配置/)
+  assert.equal(await run(`document.querySelector('.model-chat-guide .model-primary')?.textContent`), '连接模型')
   await run(`(() => {
-    const button = [...document.querySelectorAll('.ai-chat-panel button')].find(b => b.textContent === '模型连接')
+    const button = document.querySelector('.model-chat-guide .model-primary')
     button.focus(); button.click()
   })()`)
   await until(`!!document.querySelector('dialog.model-settings[open]')`)
@@ -120,6 +139,11 @@ app.whenReady().then(async () => {
     document.activeElement.getAttribute('aria-expanded') === 'false'`))
   assert.equal(received.length, 0)
   check('unconfigured reader opens a local guide, links model settings and restores focus on Escape')
+  await require('./chat-setup-checks.cjs')({
+    run, until, check, click, close, askWithoutSelection, base, received, selectionPrompts, documentPrompts,
+    disconnect: () => save(cfg({ endpoint: '', model: '', plantumlUrl: '' })),
+    allowFullText(value) { approveDocument = value },
+  })
   await run(`__features.getState().collapsed.sidebar=true;__features.getState().collapsed.editor=true;__features.getState().collapsed.outline=true;document.dispatchEvent(new CustomEvent('mdr-test-command',{detail:{id:'toggle-outline'}}));document.dispatchEvent(new CustomEvent('mdr-test-command',{detail:{id:'toggle-outline'}}))`)
   const openReading = async () => {
     await run(`document.dispatchEvent(new CustomEvent('mdr-test-command',{detail:{id:'reading-settings'}}))`)
@@ -313,12 +337,28 @@ app.whenReady().then(async () => {
   const finishTranslation = () => until(`document.querySelector('.translation-popover .model-status')?.textContent.includes('已完成')`)
   const closeTranslation = () => surfaceClick('.translation-popover', '关闭')
   await run(`document.dispatchEvent(new CustomEvent('mdr-test-command',{detail:{id:'toggle-editor'}}))`)
-  await edit('# Model\nSome selected text.\n'); await select(8, 26)
+  const selectionNote = '# Model\nSome selected text.\nOUTSIDE_SELECTION\n'
+  await edit(selectionNote); await select(8, 26)
   await run(`document.getElementById('editor-pane').dispatchEvent(new Event('pointerup'))`); await until(`!!document.querySelector('.selection-actions')`)
   mode = 'rich'
-  await invoke('bundled.ai-chat.explain'); await finishChat()
+  const beforeSelection = requests
+  await surfaceClick('.selection-actions', '解释')
+  await until(`/已取消发送|已完成/.test(document.querySelector('.ai-chat-panel .model-status')?.textContent)`)
+  assert.equal(requests, beforeSelection)
+  assert.equal(selectionPrompts.length, 1)
+  assert.ok(selectionPrompts[0].message.includes(new URL(base).host))
+  assert.match(selectionPrompts[0].message, /18 个字符/)
+  assert.match(selectionPrompts[0].message, /test-model/)
+  assert.doesNotMatch(JSON.stringify(selectionPrompts[0]), /test-secret|\/v1|Note\.md|Some selected|OUTSIDE_SELECTION/)
+  assert.ok(await run(`document.activeElement.matches('.model-composer textarea') && document.activeElement.value.includes('解释') && !document.querySelector('.model-message')`))
+  check('cancelling the first toolbar question preserves the prompt, discloses only the target and scope, and sends nothing')
+  approveSelection = true
+  await surfaceClick('.ai-chat-panel', '发送'); await finishChat()
+  assert.equal(selectionPrompts.length, 2)
+  assert.equal(requests, beforeSelection + 1)
   assert.equal(received.at(-1).key, 'Bearer test-secret-never-persist')
   assert.match(received.at(-1).body.messages[1].content, /Some selected text/)
+  assert.doesNotMatch(JSON.stringify(received.at(-1).body), /OUTSIDE_SELECTION|# Model/)
   assert.ok(!JSON.stringify(received.at(-1).body).includes(file))
   assert.ok(await run(`!!document.querySelector('.model-answer strong') && !!document.querySelector('.model-answer .katex')`))
   assert.equal(await run(`document.querySelectorAll('.model-answer img, .model-answer script, .model-answer iframe').length`), 0)
@@ -333,6 +373,7 @@ app.whenReady().then(async () => {
   await run(`var q=document.querySelector('textarea[aria-label="向 AI 提问"]');q.value='可以举个例子吗？';q.dispatchEvent(new Event('input'))`)
   await surfaceClick('.ai-chat-panel','发送'); await until(`document.querySelectorAll('.model-message.assistant').length===2`); await finishChat()
   assert.equal(received.length,nFollow+1)
+  assert.equal(selectionPrompts.length, 2)
   assert.equal(received.at(-1).body.messages.length,5)
   assert.equal(received.at(-1).body.messages.at(-1).content,'可以举个例子吗？')
   assert.equal(received.at(-1).body.messages[2].role,'user'); assert.equal(received.at(-1).body.messages[3].role,'assistant')
@@ -342,10 +383,18 @@ app.whenReady().then(async () => {
   await run(`var q=document.querySelector('textarea[aria-label="向 AI 提问"]');q.value='重新解释';q.dispatchEvent(new Event('input'))`)
   await surfaceClick('.ai-chat-panel','发送'); await finishChat()
   assert.equal(received.at(-1).body.messages.length,3)
+  assert.equal(selectionPrompts.length, 2)
   await surfaceClick('.ai-chat-panel','插入选文后'); await until(`document.querySelector('.ai-chat-panel .model-status').textContent.includes('已写入')`)
   assert.match(await fs.readFile(file, 'utf8'), /解释：你好/)
-  check('new chat resets history; answers write back only on explicit request with history protection')
-  await closeChat(); await select(0,7)
+  await closeChat()
+  await run(`__features.editor.view.contentDOM.dispatchEvent(new KeyboardEvent('keydown', {
+    key: 'z', code: 'KeyZ', metaKey: window.mdr.platform === 'darwin', ctrlKey: window.mdr.platform !== 'darwin', bubbles: true, cancelable: true
+  }))`)
+  assert.equal(await run('__features.editor.getContent()'), selectionNote)
+  await run('__features.documentTools.save()')
+  assert.equal(await fs.readFile(file, 'utf8'), selectionNote)
+  check('new chat resets history and one undo restores the exact note after inserting an answer')
+  await select(0,7)
   await invoke('bundled.translation.translate'); await finishTranslation()
   await run(`const lang=document.querySelector('select[aria-label="翻译目标语言"]');lang.value='English';lang.dispatchEvent(new Event('change'))`)
   assert.equal(await run(`document.querySelector('.translation-result').textContent`), '')
@@ -365,11 +414,42 @@ app.whenReady().then(async () => {
   await save(cfg({provider:'ollama',endpoint:base,model:'local'}))
   await select(0,5)
   assert.equal((await run('window.mdr.serviceSettings()')).hasKey,false)
+  approveSelection = false
+  const beforeSummary = requests
+  await invoke('bundled.ai-chat.summarize')
+  await until(`document.querySelector('.ai-chat-panel .model-status')?.textContent.includes('已取消发送')`)
+  assert.equal(requests, beforeSummary)
+  assert.equal(selectionPrompts.length, 3)
+  assert.match(selectionPrompts.at(-1).message, /local/)
+  await closeChat()
+  approveSelection = true
   await invoke('bundled.ai-chat.summarize'); await finishChat()
+  assert.equal(selectionPrompts.length, 4)
   assert.equal(await run(`document.querySelector('.model-answer').textContent.trim()`),'本地总结')
   assert.match(received.at(-1).body.messages.at(-1).content,/总结/)
   assert.equal(received.at(-1).url,'/api/chat'); assert.equal(received.at(-1).key,undefined)
   check('sidebar consumes shared Ollama NDJSON; changing endpoint clears the previous key')
+  await closeChat()
+  await select(0, 5); await invoke('bundled.ai-chat.explain'); await finishChat()
+  assert.equal(selectionPrompts.length, 4)
+  const beforeSelectionSwitch = requests
+  const changeLocalModel = model => save(cfg({ scope: 'model', provider: 'ollama', endpoint: base, model }))
+  await changeLocalModel('temporary-model')
+  await changeLocalModel('local')
+  approveSelection = async () => { await changeLocalModel('replacement-model'); return true }
+  await run(`var q=document.querySelector('.model-composer textarea'); q.value='再说一次'; q.dispatchEvent(new Event('input'))`)
+  await surfaceClick('.ai-chat-panel', '发送')
+  await until(`document.querySelector('.ai-chat-panel .model-status')?.textContent.includes('模型已更换，未发送')`)
+  assert.equal(requests, beforeSelectionSwitch)
+  assert.equal(selectionPrompts.length, 5)
+  assert.match(selectionPrompts.at(-1).message, /本次对话/)
+  assert.equal(await run(`document.querySelector('.model-composer textarea').value`), '再说一次')
+  approveSelection = true
+  await surfaceClick('.ai-chat-panel', '发送'); await finishChat()
+  assert.match(selectionPrompts.at(-1).message, /replacement-model/)
+  assert.equal(requests, beforeSelectionSwitch + 1)
+  assert.equal(received.at(-1).body.messages.length, 5)
+  check('same-target selections stay quick; changing models invalidates prior and pending approvals without losing the conversation')
   await closeChat(); await save(cfg()); await select(0,5); mode='slow'
   await invoke('bundled.ai-chat.explain'); await until(`document.querySelector('.model-answer')?.textContent.trim()==='partial'`)
   assert.ok(await run(`document.querySelector('.model-composer button:not([hidden])')?.textContent === '停止' && document.querySelector('.ai-chat-panel .model-output-actions').hidden`))
@@ -377,12 +457,36 @@ app.whenReady().then(async () => {
   await until(`document.querySelector('.ai-chat-panel .model-status').textContent.includes('取消') && ![...document.querySelectorAll('.ai-chat-panel button')].find(b=>b.textContent==='发送').disabled`)
   assert.equal(await run(`[...document.querySelectorAll('.ai-chat-panel button')].find(b=>b.textContent==='插入选文后').disabled`),true)
   check('stopping streaming preserves partial text and prevents applying incomplete output')
+  assert.match(await run(`document.querySelector('.model-composer textarea').value`), /解释/)
+  mode = 'limited'
+  for (const content of ['', '未完成的正文']) {
+    await surfaceClick('.ai-chat-panel', '发送')
+    await until(`document.querySelector('.ai-chat-panel .model-status').textContent.includes('思考中')`)
+    assert.equal(await run(`document.querySelector('.model-composer textarea').value`), '')
+    assert.ok(!('max_tokens' in received.at(-1).body))
+    assert.equal(received.at(-1).body.messages.length, 3)
+    finishLimited(content)
+    await until(`document.querySelector('.ai-chat-panel .model-status').textContent.includes('长度上限')`)
+    const message = await run(`document.querySelector('.model-message:last-child.incomplete').textContent`)
+    assert.doesNotMatch(message, /private-reasoning/)
+    assert.match(message, content ? /未完成的正文.*截断/s : /思考过程/)
+    assert.match(await run(`document.querySelector('.model-composer textarea').value`), /解释/)
+    assert.equal(await run(`[...document.querySelectorAll('.ai-chat-panel button')].find(b=>b.textContent==='插入选文后').disabled`), true)
+  }
+  check('thinking reveals no private text, length-limited answers keep a warning and never enter history, failed drafts return')
   mode='error'; await surfaceClick('.ai-chat-panel','发送'); await until(`document.querySelector('.ai-chat-panel .model-status').textContent.includes('401')`)
   assert.ok(!(await run(`document.querySelector('.ai-chat-panel').textContent`)).includes('secret provider'))
   mode='redirect'; const nRedirect=requests
   await surfaceClick('.ai-chat-panel','发送'); await until(`document.querySelector('.ai-chat-panel .model-status').textContent.includes('连接失败')`)
   assert.equal(requests,nRedirect+1)
   check('failed turns remain retryable and redirect never forwards credentials')
+  mode = 'long'
+  await surfaceClick('.ai-chat-panel', '发送'); await finishChat()
+  assert.equal(received.at(-1).body.messages.length, 3)
+  assert.equal(await run(`document.querySelector('.model-message:last-child .model-answer').textContent.trim()`), longReply)
+  assert.equal(await run(`document.querySelector('.model-composer textarea').value`), '')
+  assert.ok(await run(`[...document.querySelectorAll('.model-message.incomplete')].some(turn => /未完成的正文.*截断/s.test(turn.textContent))`))
+  check('a retry can deliver a complete long answer while earlier truncated turns retain their warning')
   await closeChat(); mode='normal'; await select(0,0)
   const beforeDocument = received.length
   const citeDocument = () => surfaceClick('.ai-chat-panel', '引用全文')
@@ -449,7 +553,7 @@ app.whenReady().then(async () => {
     return true
   }
   await surfaceClick('.ai-chat-panel','发送')
-  await until(`document.querySelector('.ai-chat-panel .model-status').textContent.includes('模型已更换，未发送全文')`)
+  await until(`document.querySelector('.ai-chat-panel .model-status').textContent.includes('模型已更换，未发送')`)
   assert.match(documentPrompts.at(-1).message, /test-model/)
   assert.equal(received.length, beforeModelSwitch)
   assert.equal(await run(`document.querySelector('.model-composer textarea').value`), '继续解释一下。')
@@ -516,6 +620,34 @@ app.whenReady().then(async () => {
   await close()
   check('tool search filters names and groups, skips disabled actions and ignores Enter while composing')
   await run(`__features.openFile(${JSON.stringify(file)})`)
+  await command('document-tools')
+  const searchTitle = '书库搜索与替换'
+  const noteBeforeSearch = await fs.readFile(file, 'utf8')
+  for (const term of ['查找', '搜索', '全文', '替换', '全文查找', '全文搜索', '书库 查找', '书库查找', '查找替换', '查找与替换', searchTitle]) {
+    assert.deepEqual(await filterTools(term), [searchTitle], term)
+  }
+  assert.equal(await run(`document.querySelector('.tool-menu .tool-first').closest('section').getAttribute('aria-label')`), '书库与工作区')
+  assert.equal(await run(`document.querySelector('.tool-menu .tool-first').dataset.accelerator`), process.platform === 'darwin' ? '⇧⌘F' : 'Ctrl+Shift+F')
+  // Simulate a second tool adopting the same alias. An exact label wins, and
+  // clearing the filter restores the unfiltered order.
+  await run(`document.querySelector('[data-command=templates]').dataset.alias = '${searchTitle}'`)
+  assert.deepEqual(await filterTools(searchTitle), [searchTitle, '文档模板'])
+  assert.equal(await run(`document.querySelector('.tool-menu .tool-first').dataset.command`), 'advanced-search')
+  assert.deepEqual(await filterTools(''), tools)
+  await filterTools('查找')
+  await toolKey('ArrowDown', true)
+  await toolKey('Enter', true)
+  assert.ok(await run(`document.activeElement.matches('.tool-search input')`))
+  await toolKey('ArrowDown')
+  assert.equal(await run('document.activeElement.dataset.command'), 'advanced-search')
+  await toolKey('ArrowUp')
+  await toolKey('Enter')
+  await until(`document.querySelector('dialog[open] h2')?.textContent === '${searchTitle}'`)
+  assert.ok(await run(`document.activeElement.matches('input[aria-label="搜索内容"]') &&
+    !document.querySelector('dialog[open] .batch-preview, dialog[open] .search-hit')`))
+  assert.equal(await fs.readFile(file, 'utf8'), noteBeforeSearch)
+  await close()
+  check('library search aliases yield a single labelled command, prefer exact names and open an untouched search dialog')
   await command('document-tools')
   assert.deepEqual(await filterTools('切换大纲'), ['切换大纲'])
   assert.equal(await run(`document.querySelector('[data-command="toggle-outline"]').disabled`), false)
@@ -622,16 +754,55 @@ app.whenReady().then(async () => {
   assert.deepEqual(received.at(-1).body.messages, [{ role: 'user', content: 'Reply with OK.' }])
   assert.deepEqual(await run('window.mdr.serviceSettings()'), modelBeforeProbe)
   check('model connection tests the unsaved model, displays success and failure, and sends a fixed probe')
+  const setLimit = value => run(`(() => {
+    const field = document.querySelector('.model-settings input[type=number]')
+    field.value = '${value}'; field.dispatchEvent(new Event('input'))
+  })()`)
+  await setLimit('0'); await click('保存设置')
+  await until(`document.querySelector('.model-settings .tool-status').textContent.includes('输出上限')`)
+  assert.deepEqual(await run('window.mdr.serviceSettings()'), modelBeforeProbe)
+  await setLimit('16384'); await click('保存设置')
+  await until(`document.querySelector('.model-settings .tool-status').textContent.includes('已保存')`)
+  assert.equal((await run('window.mdr.serviceSettings()')).maxTokens, 16384)
+  await setLimit(''); await click('保存设置')
+  await until(`window.mdr.serviceSettings().then(s=>s.maxTokens===undefined)`)
+  await save(modelBeforeProbe)
+  check('the user can set, validate and clear the output limit independently of the fixed connection probe')
   check('disabling chat disposes its UI but app-level model settings stay available')
   await close(); await run(`window.ink.disable('bundled.translation')`)
   const disabledCount=received.length
   await invoke('bundled.translation.translate'); assert.equal(received.length,disabledCount)
   await run(`document.getElementById('btn-ai-reader').click()`)
   await until(`document.querySelector('#pc-overlay.visible #pc-detail')?.dataset.id === 'bundled.ai-chat' && document.querySelector('#pc-list').getAttribute('aria-busy') === 'false'`)
+  const beforeGuide = await run('__features.editor.getContent()')
+  const beforeGuideRequests = [requests, selectionPrompts.length, documentPrompts.length]
+  await run(`document.querySelector('#pc-tab-examples').click()`)
+  const guide = await run(`document.querySelector('#pc-detail-content').textContent`)
+  assert.match(guide, /设置.*模型连接/)
+  assert.match(guide, /选中.*光合作用/)
+  assert.match(guide, /选文和问题.*模型服务/)
+  assert.match(guide, /「解释」.*首次.*发送选文/)
+  assert.match(guide, /直接发送/)
+  assert.match(guide, /侧栏.*引用选文.*回复/)
+  assert.match(guide, /引用全文.*每次.*确认/)
+  await run(`document.querySelector('#pc-tab-versions').click();document.querySelector('#pc-tab-examples').click()`)
+  assert.equal(await run(`window.ink.list().find(p => p.id === 'bundled.ai-chat').state`), 'disabled')
+  assert.equal(await run(`!!document.querySelector('.ai-chat-panel')`), false)
+  assert.equal(await run('__features.editor.getContent()'), beforeGuide)
+  assert.deepEqual([requests, selectionPrompts.length, documentPrompts.length], beforeGuideRequests)
+  assert.equal(received.length, disabledCount)
+  check('AI example explains setup, selection consent and replies without enabling, editing or sending')
   await run(`document.querySelector('.pc-close').click();document.getElementById('btn-tools').click()`)
   assert.ok(await run(`![...document.querySelectorAll('dialog[open] button')].some(b => ['解释选中文字','总结选中文字','翻译选中文字'].includes(b.textContent))`))
   await click('启用划词翻译…')
   await until(`document.querySelector('#pc-overlay.visible #pc-detail')?.dataset.id === 'bundled.translation' && document.querySelector('#pc-list').getAttribute('aria-busy') === 'false'`)
+  assert.deepEqual(await run(`[...document.querySelectorAll('.pc-detail-tabs [role="tab"]')].map(t=>t.dataset.tab)`), ['about', 'versions'])
+  for (const [key, next] of [['ArrowRight','versions'], ['ArrowRight','about'], ['ArrowLeft','versions'], ['Home','about'], ['End','versions']]) {
+    await run(`document.querySelector('.pc-detail-tabs [aria-selected="true"]').dispatchEvent(new KeyboardEvent('keydown',{key:'${key}',bubbles:true}))`)
+    assert.equal(await run('document.activeElement.id'), 'pc-tab-' + next)
+    assert.equal(await run(`document.getElementById('pc-detail-content').getAttribute('aria-labelledby')`), 'pc-tab-' + next)
+  }
+  check('plugins without examples skip the tab and keep correct keyboard focus and panel labels')
   await run(`document.querySelector('.pc-close').click()`)
   check('disabled AI entry points lead to the matching installed plugin without running a command')
   await run(`window.ink.enable('bundled.translation')`); await invoke('bundled.translation.translate'); await finishTranslation()
@@ -729,7 +900,20 @@ app.whenReady().then(async () => {
   await invoke('bundled.ai-chat.explain')
   await until(`document.querySelector('.selection-actions')?.textContent.includes('先在阅读视图或编辑器中选中')`)
   assert.equal(secondRequests.length, 0)
+  approveSelection = false
+  await select(21, 38); await invoke('bundled.ai-chat.explain')
+  await until(`document.querySelector('.ai-chat-panel .model-status')?.textContent.includes('已取消发送')`)
+  assert.equal(secondRequests.length, 0)
+  assert.ok(selectionPrompts.at(-1).message.includes(new URL(secondEndpoint).host))
+  assert.doesNotMatch(selectionPrompts.at(-1).message, /\/v1|Private selection A|Fresh selection B/)
+  const beforeClosing = selectionPrompts.length
+  approveSelection = async () => { await closeChat(); return true }
+  await surfaceClick('.ai-chat-panel', '发送')
+  await until(`!document.querySelector('.ai-chat-panel')`)
+  assert.equal(secondRequests.length, 0)
+  approveSelection = true
   await select(21, 38); await invoke('bundled.ai-chat.explain'); await finishChat()
+  assert.equal(selectionPrompts.length, beforeClosing + 2)
   assert.equal(secondRequests.length, 1)
   assert.equal(secondRequests[0].messages.length, 3)
   assert.match(secondRequests[0].messages[1].content, /Fresh selection B/)
@@ -738,10 +922,12 @@ app.whenReady().then(async () => {
   check('switching servers clears previous selection and chat; the new server only receives a newly selected excerpt')
 
   await close();await select(0,4);mode='slow';await invoke('bundled.ai-chat.explain');await until(`document.querySelector('.model-answer')?.textContent.trim()==='partial'`)
+  const promptsBeforeReload = selectionPrompts.length
   const duringRequest=new Promise(resolve=>ipcMain.once('app:renderer-ready',resolve));window.reload();await duringRequest
   await until(`window.ink?.list().filter(p=>p.state==='active').length===5 && !!__features.editor.currentPath`)
   mode='normal';await select(0,4);await invoke('bundled.ai-chat.explain');await finishChat();await closeChat()
-  check('main-frame reload aborts an in-flight request and releases the model transport for the new renderer')
+  assert.equal(selectionPrompts.length, promptsBeforeReload + 1)
+  check('main-frame reload cancels the pending request, releases transport and resets selection consent')
   await run(`var prefs=JSON.parse(localStorage.getItem('inkleaf:plugin-preferences:v1')||'{}');prefs['bundled.ai-reader']=false;delete prefs['bundled.translation'];delete prefs['bundled.ai-chat'];localStorage.setItem('inkleaf:plugin-preferences:v1',JSON.stringify(prefs))`)
   const migrated=new Promise(resolve=>ipcMain.once('app:renderer-ready',resolve));window.reload();await migrated
   await until(`window.ink?.list().find(p=>p.id==='bundled.translation')?.state==='disabled' && window.ink?.list().find(p=>p.id==='bundled.ai-chat')?.state==='disabled'`)
@@ -803,6 +989,7 @@ app.whenReady().then(async () => {
   assert.doesNotMatch(JSON.stringify(received.at(-1).body), /bold idea|for selection/)
   await closeChat()
   check('reading bar only uses an editor selection while the editor has focus')
+  await require('./chat-workspace-checks.cjs')({ window, run, until, edit, select, finishChat, closeChat, check, received })
   console.log(`${checks} reading / diagram / model UI checks passed`)
   await flushSessionWrites(); window.destroy(); server.closeAllConnections(); server.close(); secondServer.closeAllConnections(); secondServer.close(); app.exit(0)
 }).catch(error => { console.error(error); server?.closeAllConnections(); server?.close(); secondServer?.closeAllConnections(); secondServer?.close(); app.exit(1) })

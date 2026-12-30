@@ -1,6 +1,10 @@
 export interface HistoryEntry { id: string; at: string; reason: string; bytes: number }
 export interface HistoryVersion extends HistoryEntry { content: string }
-export interface HistoryList { entries: HistoryEntry[]; limit: number; current: string }
+export interface HistoryList {
+  entries: (HistoryEntry & { matchesCurrent: boolean })[]
+  limit: number
+  current: string
+}
 
 export interface SearchOptions { query: string; regex?: boolean; caseSensitive?: boolean; wholeWord?: boolean; path?: string; tag?: string; propertyKey?: string; propertyValue?: string }
 export interface SearchMatch {

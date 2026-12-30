@@ -9,9 +9,9 @@ let index: DocumentIndex
 export function initializeIndex(reader: DocumentReader) {
   index = new DocumentIndex(path.join(app.getPath('userData'), 'index.json'), reader)
 }
-export const buildIndex = (root: string, files: string[]) => index.build(root, files)
+export const buildIndex = (root: string, files: string[] | Promise<string[]>) => index.build(root, files)
 export const clearIndex = () => index.clear()
-export const indexFile = (p: string) => index.update(p)
+export const indexFile = (p: string, saved?: string) => index.update(p, saved)
 export const unindexPath = (p: string) => index.remove(p)
 export const resolveName = (name: string, from?: string) => index.resolve(name, from)
 export const queryTags = () => index.tags()

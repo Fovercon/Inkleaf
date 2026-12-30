@@ -98,14 +98,38 @@ async function patchSession(patch: Record<string, unknown>) {
 async function startWatch(reader: LibraryReader, root: string, generation: number) {
   await stopWatch()
   if (generation !== libraryGeneration || libraryRoot !== root) return
-  watcher = reader.watch(root, ({ event, path: p }) => {
+  let warned = false
+  const changed = async ({ event, path: p }: FsEvent) => {
     if (generation !== libraryGeneration || libraryRoot !== root) return
+    if (event === 'watch-error') {
+      if (!warned) broadcast(CH.fsEvent, { event, path: root })
+      warned = true
+      return
+    }
     fileListRevision++
     fileListCache = null
     if (event === 'unlink' || event === 'unlinkDir') indexService.unindexPath(p)
-    else void indexService.indexFile(p)
+    else if ((event === 'change' || event === 'add') && /\.(md|markdown|mdx)$/i.test(p)) {
+      const updated = await indexService.indexFile(p)
+      if (!updated || generation !== libraryGeneration) return
+    }
     broadcast(CH.fsEvent, { event, path: p })
-  })
+  }
+  try { watcher = reader.watch(root, change => changed(change).catch(error => console.warn('Library update failed', error))) }
+  catch { await changed({ event: 'watch-error', path: root }) }
+}
+
+function indexSavedDocument(p: string, content: string, generation: number) {
+  if (generation !== libraryGeneration || !libraryRoot || !/\.(md|markdown|mdx)$/i.test(p)) return
+  if (!fileListCache?.files.includes(p)) {
+    fileListRevision++
+    fileListCache = null
+  }
+  // Index known documents from the committed text. Never put an outstanding
+  // library read on the save/quit path, even when admitting a new document.
+  void indexService.indexFile(p, content).then(updated => {
+    if (updated && generation === libraryGeneration) broadcast(CH.fsEvent, { event: 'index', path: p })
+  }).catch(error => console.warn('Saved document index update failed', error))
 }
 
 export async function stopWatch() {
@@ -127,9 +151,13 @@ export function registerIpc(reader: LibraryReader = libraryFiles) {
   indexService.initializeIndex(reader)
   let indexReady = Promise.resolve()
   const relationScans = new WeakMap<WebContents, AbortController>()
-  ipcMain.handle(CH.dialogOpenFolder, async () => {
+  ipcMain.handle(CH.dialogOpenFolder, async (_event, purpose?: 'library' | 'new-file') => {
     const r = await dialog.showOpenDialog({
-      title: '选择 Markdown 书库文件夹',
+      ...(purpose === 'new-file' ? {
+        title: '请选择保存这篇笔记的文件夹',
+        message: '请选择保存这篇笔记的文件夹。可以使用空文件夹，下一步为笔记命名。',
+        buttonLabel: '选择并继续',
+      } : { title: '选择 Markdown 书库文件夹' }),
       properties: ['openDirectory', 'createDirectory'],
     })
     return r.canceled ? null : r.filePaths[0]
@@ -181,15 +209,12 @@ export function registerIpc(reader: LibraryReader = libraryFiles) {
         fileListRevision++
         libraryRoot = root
         fileListCache = null
-        indexService.clearIndex()
         localAssets.setLibraryRoot(root)
         void startWatch(reader, root, generation).catch(() => {})
-        indexReady = (async () => {
-          // The file list is taken after committing the session so it includes
-          // additions made while the tree or session was being prepared.
-          const files = await listFiles(root)
-          if (generation === libraryGeneration) await indexService.buildIndex(root, files)
-        })().catch(() => {})
+        indexReady = indexService.buildIndex(root, listFiles(root)).then(() => {
+          // A tag panel opened during the scan may only have seen a partial index.
+          if (generation === libraryGeneration) broadcast(CH.fsEvent, { event: 'index', path: root })
+        }).catch(() => {})
         return true
       })
       sessionWrites = transition.then(() => {}, () => {})
@@ -215,7 +240,7 @@ export function registerIpc(reader: LibraryReader = libraryFiles) {
   }
 
   const knowledge = new KnowledgeService(() => libraryRoot, () => String(libraryGeneration), () => listFiles(libraryRoot, true), documentHistory(), async file => {
-    await indexService.indexFile(file); broadcast(CH.fsEvent, { event: 'change', path: file })
+    if (await indexService.indexFile(file)) broadcast(CH.fsEvent, { event: 'change', path: file })
   }, reader)
   ipcMain.handle(CH.tagPreview, (_e, from, to) => knowledge.tagPreview(from, to))
   ipcMain.handle(CH.createDocument, (_e, relative, content, existing, from) => knowledge.create(relative, content, existing, from))
@@ -272,19 +297,21 @@ export function registerIpc(reader: LibraryReader = libraryFiles) {
   ipcMain.handle(CH.imageResolve, (_e, source: string, documentPath: string) => localAssets.resolveImage(source, documentPath))
 
   ipcMain.handle(CH.fsWrite, async (_e, p: string, content: string, expected?: string | null) => {
+    const generation = libraryGeneration
     try { await documentHistory().write(p, content, expected) }
     catch (error) {
       if (expected !== undefined && error instanceof DiskConflict) return { disk: error.disk }
       throw error
     }
+    indexSavedDocument(p, content, generation)
   })
   ipcMain.handle(CH.historyList, async (_e, p: string) => documentHistory().list(await libraryDocument(p)))
   ipcMain.handle(CH.historyVersion, async (_e, p: string, id: string) => documentHistory().version(await libraryDocument(p), id))
   ipcMain.handle(CH.historyCapture, async (_e, p: string) => documentHistory().capture(await libraryDocument(p)))
   ipcMain.handle(CH.historyRestore, async (_e, p: string, id: string, expected: string) => {
+    const generation = libraryGeneration
     const value = await documentHistory().restore(await libraryDocument(p), id, expected)
-    await indexService.indexFile(p)
-    broadcast(CH.fsEvent, { event: 'change', path: p })
+    indexSavedDocument(p, value, generation)
     return value
   })
   ipcMain.handle(CH.historyLimit, (_e, limit: number) => documentHistory().setLimit(limit))

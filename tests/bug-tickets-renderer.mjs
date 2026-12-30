@@ -13,6 +13,7 @@ const require = createRequire(import.meta.url)
 const hooks = [
   'Object.assign(window, { __bugRegression: {',
   '  openLibrary, openFolderAction, openFileAction, openFile, tree, editor, tabs, runtime,',
+  "  exportHtml: () => buildStandaloneHtml(preview, 'Local images'),",
   '  waitIdle: async () => { await navigation; await sessionSave },',
   '  snapshot: () => ({ libraryRoot: runtime.libraryRoot, currentFile: runtime.currentFile,',
   '    editorPath: editor.currentPath, content: editor.getContent(), dirty: editor.isDirty(),',

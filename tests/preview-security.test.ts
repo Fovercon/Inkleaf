@@ -4,6 +4,13 @@ import { build } from 'esbuild'
 import { readFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import path from 'node:path'
+import { exportName } from '../src/renderer/src/util'
+
+test('export titles omit local and network directories on every platform', () => {
+  assert.equal(exportName('C:\\Users\\Alice\\书库\\散步.MD'), '散步')
+  assert.equal(exportName('\\\\server\\share\\步行路线.markdown'), '步行路线')
+  assert.equal(exportName('/Users/Alice/书库/笔记.mdx'), '笔记')
+})
 
 const repository = process.cwd()
 async function fixture() {

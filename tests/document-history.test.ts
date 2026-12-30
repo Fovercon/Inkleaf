@@ -70,3 +70,15 @@ test('checked writes compare the loaded revision and can create an exclusive dra
   await assert.rejects(history.write(file, 'recreate', 'draft'), { disk: null })
   await assert.rejects(fs.stat(file), { code: 'ENOENT' })
 })
+
+test('history lists compare exact content and relabel old automatic snapshots without rewriting them', async t => {
+  const { file, history, storage } = await fixture(t)
+  await history.write(file, 'first\n')
+  await history.capture(file, '浏览历史时记录')
+  const name = (await fs.readdir(storage)).find(entry => entry.endsWith('.json'))!
+  const before = await fs.readFile(path.join(storage, name), 'utf8')
+  const { entries } = await history.list(file)
+  assert.deepEqual(entries.map(entry => entry.matchesCurrent), [true, false])
+  assert.equal(entries[0].reason, '查看历史时自动保存')
+  assert.equal(await fs.readFile(path.join(storage, name), 'utf8'), before)
+})

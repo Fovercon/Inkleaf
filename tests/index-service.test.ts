@@ -160,6 +160,32 @@ test('clear cancels an in-flight scan instead of resurrecting a closed library',
   } finally { paused.restore() }
 })
 
+test('new documents saved during enumeration survive the initial listing; later saves reuse committed text', async t => {
+  const { index, root, write } = await fixture(t)
+  const a = await write('A.md', '#initial')
+  let finish!: (paths: string[]) => void
+  const build = index.build(root, new Promise<string[]>(resolve => { finish = resolve }))
+  const b = await write('B.md', '#saved')
+  assert.equal(await index.update(b, '#saved'), true)
+  finish([a])
+  await build
+  assert.deepEqual(index.filesByTag('saved'), [b])
+  const original = fs.readFile
+  let reads = 0
+  fs.readFile = (async (...args: Parameters<typeof fs.readFile>) => {
+    if (args[0] === b) reads++
+    return original(...args)
+  }) as typeof fs.readFile
+  try {
+    await fs.writeFile(b, '#edited')
+    assert.equal(await index.update(b, '#edited'), true)
+    assert.equal(reads, 0)
+    assert.deepEqual(index.filesByTag('edited'), [b])
+    assert.equal(await index.update(b), false, 'An identical watcher echo is not a new revision to display')
+    assert.equal(reads, 1, 'Real changes must not be suppressed by a timer')
+  } finally { fs.readFile = original }
+})
+
 test('a file change during scanning wins over the stale read', async t => {
   const { root, index, write } = await fixture(t)
   const a = await write('A.md', '# A\n#old\n')
@@ -197,6 +223,8 @@ test('files and symlinks outside the library cannot be indexed or peeked', async
   const outside = path.join(temporary, 'outside.md'); await fs.writeFile(outside, '# Outside\n')
   const link = path.join(root, 'Link.md'); await fs.symlink(outside, link)
   await index.build(root, [a, outside, link]); await index.update(outside)
+  assert.equal(await index.update(link, '#untagged'), false)
+  assert.deepEqual(index.filesByTag('untagged'), [])
   assert.equal(index.resolve('Outside'), null); assert.equal(index.resolve('Link'), null)
   assert.equal(await index.peek(outside), null); assert.equal(await index.peek(link), null)
 })

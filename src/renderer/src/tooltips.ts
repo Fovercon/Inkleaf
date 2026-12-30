@@ -5,6 +5,7 @@ const hints: Record<string, string> = {
   'btn-open-folder': '打开一个文件夹，将其中的 Markdown 文件作为书库浏览',
   'btn-open-file': '打开单篇 Markdown 文档',
   'btn-new-file': '新建一篇 Markdown 文档',
+  'empty-new-file': '选择保存笔记的文件夹，再为新文档命名',
   'empty-open-folder': '打开文件夹，开始浏览书库中的 Markdown 文档',
   'empty-open-file': '打开单篇 Markdown 文档',
   'library-open-file': '打开单篇 Markdown 文档',

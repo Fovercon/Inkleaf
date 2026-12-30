@@ -32,3 +32,8 @@ export function documentDirectory(path: string, root: string | null, includeLibr
 export function stripMdExt(p: string): string {
   return baseName(p).replace(/\.(md|markdown|mdx)$/i, '')
 }
+
+/** The suggested filename and exported title must never include parent directories. */
+export function exportName(file: string): string {
+  return stripMdExt(file.replaceAll('\\', '/')) || 'export'
+}

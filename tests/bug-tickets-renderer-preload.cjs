@@ -11,7 +11,7 @@ contextBridge.exposeInMainWorld('mdr', {
   fixtureUi: ipcRenderer.sendSync('bug-regression:initialUi'),
   rendererReady: () => ipcRenderer.send('bug-regression:ready'),
   getSession: () => invoke('session'), setSession: value => invoke('setSession', value),
-  selectFolder: () => invoke('selectFolder'), selectFile: () => invoke('selectFile'),
+  selectFolder: purpose => invoke('selectFolder', purpose), selectFile: () => invoke('selectFile'),
   openLibrary: root => invoke('openLibrary', root), readTree: () => invoke('tree'), listFiles: () => invoke('files'),
   closeLibrary: () => invoke('closeLibrary'),
   readFile: path => invoke('read', path), writeFile: (path, content) => invoke('write', path, content),
@@ -25,5 +25,5 @@ contextBridge.exposeInMainWorld('mdr', {
   setWindowEdited: async () => {}, setWindowFile: async () => {}, reveal: async () => {},
   rename: async () => ({ ok: true }), trash: async () => {}, writeBinary: async () => {}, mkdir: async () => {},
   searchText: async () => [], pathForFile: () => '', pickImage: async () => null, copyImage: async () => null,
-  saveExportPath: async () => null, exportPdf: async () => ({ ok: true }), saveNewFile: async () => null,
+  saveExportPath: async () => null, exportPdf: async () => ({ ok: true }), saveNewFile: directory => invoke('saveNewFile', directory),
 })

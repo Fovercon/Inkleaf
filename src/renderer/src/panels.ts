@@ -37,11 +37,11 @@ export function listPanels(): PanelDef[] {
 
 /** Allocate the document first. An explicitly opened rail takes precedence on
  * small windows. None of the temporary widths is written to UI preferences. */
-export function fitWorkspace(width: number, split: boolean, left: number, right: number, preferred?: PanelSlot) {
+export function fitWorkspace(width: number, split: boolean, left: number, right: number, preferred?: PanelSlot, reserve?: number) {
   const minimumLeft = Math.min(left, 192)
   const minimumRight = Math.min(right, 166)
-  let available = Math.max(0, width - (split ? 680 : 480))
-  if (preferred) {
+  let available = Math.max(0, width - (reserve ?? (split ? 680 : 480)))
+  if (preferred && reserve === undefined) {
     const preferredWidth = preferred === 'left' ? left : right
     available = Math.max(available, Math.min(preferredWidth, 240, Math.max(192, width - (split ? 480 : 320))))
   }

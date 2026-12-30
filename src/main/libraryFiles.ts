@@ -69,8 +69,14 @@ function watchLibrary(root: string, change: (event: FsEvent) => void) {
     awaitWriteFinish: { stabilityThreshold: 300, pollInterval: 60 },
   })
   // A failed watch must not take unrelated reads down with the utility.
-  watcher.on('error', error => console.warn('Library watch failed', (error as NodeJS.ErrnoException).code))
-  const emit = (event: string) => (file: string) => change({ event, path: file })
+  let warned = false
+  watcher.on('error', error => {
+    if (warned) return
+    warned = true
+    console.warn('Library watch failed', (error as NodeJS.ErrnoException).code)
+    change({ event: 'watch-error', path: root })
+  })
+  const emit = (event: FsEvent['event']) => (file: string) => change({ event, path: file })
   watcher.on('add', emit('add')).on('unlink', emit('unlink')).on('change', emit('change'))
     .on('addDir', emit('addDir')).on('unlinkDir', emit('unlinkDir'))
   return watcher

@@ -69,7 +69,33 @@ app.whenReady().then(async()=>{
   if(mode==='empty')return {backlinks:[],mentions:[]}
   return {backlinks:[],mentions:Array.from({length:13},(_,i)=>({path:path.join(lib,'a-very-long-folder-name-'.repeat(14),'source-'+i+'.md'),line:1,context:'上下文'.repeat(160)+'<br>第二行\n第三行'}))}
  })
- await launch();const before=await measure();await run('__layout.previewScroll.scrollTop=500')
+ await launch()
+ // #72: the file, tab and reading position need distinct cues even without colour.
+ function navigationCues() {
+   const file = document.querySelector('.tree-row.selected')
+   const tab = document.querySelector('.doc-tab[aria-selected=true]')
+   const section = document.querySelector('.outline-item:has([aria-current=location])')
+   const dot = getComputedStyle(file.querySelector('.disclosure'), '::before')
+   const bar = getComputedStyle(section, '::before')
+   const clear = 'rgba(0, 0, 0, 0)'
+   return {
+     file: file.dataset.path, section: section.dataset.id,
+     unfilled: [file, section].every(el => getComputedStyle(el).backgroundColor === clear),
+     dot: dot.backgroundColor !== clear && parseFloat(dot.width) > 0 && dot.width === dot.height,
+     bar: bar.backgroundColor !== clear && parseFloat(bar.height) > parseFloat(bar.width),
+     tab: getComputedStyle(tab).boxShadow.includes('inset'),
+   }
+ }
+ const previousTheme = await run('__layout.getState().theme')
+ for (const theme of ['light', 'dark']) {
+   await run('__layout.setTheme('+JSON.stringify(theme)+')')
+   assert.deepEqual(await run('('+navigationCues.toString()+')()'), {
+     file, section:'current-a', unfilled:true, dot:true, bar:true, tab:true,
+   }, theme)
+ }
+ await run('__layout.setTheme('+JSON.stringify(previousTheme)+')')
+ checks.push('light and dark navigation distinguish the file dot, active tab and chapter bar without filled rows')
+ const before=await measure();await run('__layout.previewScroll.scrollTop=500')
  await until('document.querySelector("#preview-pane.scrolled") && getComputedStyle(document.querySelector("#preview-pane > .pane-heading")).boxShadow!=="none"')
  for (const selector of ['#preview-scroll', '.cm-scroller', '#sidebar #file-tree']) {
    const scrollbar=await run('(()=>{const el=document.querySelector('+JSON.stringify(selector)+');const style=getComputedStyle(el,"::-webkit-scrollbar");return [style.width,style.height,getComputedStyle(el,"::-webkit-scrollbar-thumb").backgroundColor]})()')
@@ -252,6 +278,7 @@ app.whenReady().then(async()=>{
  const jump = '(' + jumpFromOutline.toString() + ')()'
  assert.deepEqual(await run(jump), {aligned:true,marked:true,focused:true}, 'A distant outline jump should land in one step and mark the destination without stealing focus')
  await expectSection('detail')
+ assert.ok(await run('Number(getComputedStyle(document.querySelector("#outline [data-id=detail]")).fontWeight)>Number(getComputedStyle(document.querySelector("#outline [data-id=overview]")).fontWeight)'))
  await until('getComputedStyle(document.getElementById("back-top")).visibility === "visible"')
  assert.equal(await run('document.getElementById("back-top").click();__layout.previewScroll.scrollTop'),0)
  assert.ok(await run('!__layout.preview.querySelector("#detail").getAnimations().some(a=>a.id==="reading-target")'))
@@ -576,6 +603,10 @@ app.whenReady().then(async()=>{
  await switchLayout('custom')
  checks.push('layout profiles retain manual changes across restart, compress empty links and fit narrow windows')
 
+ await require(path.join(process.cwd(),'tests','immersive-checks.cjs'))({win,run,until,press,switchLayout,panes,checks,other})
+
+ await require(path.join(process.cwd(),'tests','focus-checks.cjs'))({lib,openOutlineFile,run,until,switchLayout,checks,win})
+ await require(path.join(process.cwd(),'tests','reading-find-checks.cjs'))({lib,openOutlineFile,run,until,switchLayout,checks,win})
  await require(path.join(process.cwd(),'tests','reading-position-checks.cjs'))({lib,openOutlineFile,run,click,switchLayout,checks})
 
  const sample=path.join(lib,'Typography.md')
@@ -656,8 +687,10 @@ app.whenReady().then(async()=>{
      const pair = await colors(label,panel)
      assert.ok(contrast(pair) >= 4.5, theme + ' ' + label + ' ' + pair)
    }
-   const primary = await run('(()=>{const s=getComputedStyle(document.querySelector("#empty-open-folder"));return [s.color,s.backgroundColor]})()')
-   assert.ok(contrast(primary) >= 4.5, theme + ' primary ' + primary)
+   for (const id of ['empty-new-file', 'empty-open-folder']) {
+     const action = await run('(()=>{const s=getComputedStyle(document.getElementById('+JSON.stringify(id)+'));return [s.color,s.backgroundColor]})()')
+     assert.ok(contrast(action) >= 4.5, theme + ' ' + id + ' ' + action)
+   }
    await run('__layout.editor.onDirtyChange(true)')
    const saveColors = () => colors('#save-state','#statusbar')
    const pending = await saveColors()

@@ -206,6 +206,7 @@ export class EditorPane {
   private loading = false
   onDirtyChange: ((dirty: boolean) => void) | null = null
   onDocChanged: (() => void) | null = null
+  onCursorActivity: ((contentChanged: boolean) => void) | null = null
   onStatsChange: ((count: string, position?: string) => void) | null = null
   onSaveError: ((error: unknown) => void) | null = null
   onSlowSave: (() => void) | null = null
@@ -252,6 +253,14 @@ export class EditorPane {
   private stateExtensions(dark = this.dark) {
     return [
       basicSetup,
+      EditorState.phrases.of({
+        Find: '查找', Replace: '替换', next: '下一个', previous: '上一个', all: '全选匹配项',
+        'match case': '区分大小写', regexp: '正则表达式', 'by word': '全字匹配',
+        replace: '替换', 'replace all': '全部替换', close: '关闭',
+        'current match': '当前匹配项', 'on line': '所在行',
+        'replaced match on line $': '已替换第 $ 行的匹配项', 'replaced $ matches': '已替换 $ 处匹配项',
+        'Go to line': '跳转到行', go: '跳转',
+      }),
       editorMarkdown,
       frontmatterFold,
       EditorView.lineWrapping,
@@ -283,6 +292,7 @@ export class EditorPane {
         },
       }),
       EditorView.updateListener.of((u) => {
+        if (u.docChanged || u.selectionSet || u.focusChanged) this.onCursorActivity?.(u.docChanged)
         if (u.docChanged && !this.loading) {
           this.setDirty(true)
           this.onDocChanged?.()
@@ -349,9 +359,9 @@ export class EditorPane {
   }
 
   /** typewriter scrolling: keep the cursor vertically centered after each edit */
-  setTypewriter(on: boolean) {
+  setTypewriter(on: boolean, recenter = true) {
     this.typewriter = on
-    if (on) this.centerCursor()
+    if (on && recenter) this.centerCursor()
   }
 
   /** 序列化当前编辑器状态（含撤销历史）——多标签切换保存用 */

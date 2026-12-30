@@ -1,0 +1,24 @@
+.templates-dialog > .tool-body { max-height: none; }
+.template-usage {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+  gap: 16px 24px;
+}
+.templates-dialog .tool-field { min-width: 0; margin: 0; }
+.template-usage .template-source { height: clamp(130px, 26vh, 260px); }
+.template-preview { display: flex; flex-direction: column; gap: 5px; overflow-wrap: anywhere; }
+.template-preview output {
+  display: block;
+  min-width: 0;
+  color: var(--accent);
+  font: 600 22px/1.5 var(--font-heading);
+}
+.template-preview .tool-hint { margin: 0; }
+.template-preview p { padding-top: 10px; border-top: 1px solid var(--border); }
+.template-management { border-top: 1px solid var(--border); }
+.template-management[open] { padding-bottom: 4px; }
+.template-management summary { color: var(--text-dim); cursor: pointer; padding: 12px 0 6px; }
+.template-management summary:hover { color: var(--accent); }
+.template-management .tool-field { min-width: 160px; }
+.template-management button.template-delete { color: var(--error-text); }
+.templates-dialog .tool-actions button:first-child { margin-right: auto; }

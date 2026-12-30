@@ -65,9 +65,15 @@ export class DocumentHistory {
   async list(file: string): Promise<HistoryList> {
     return this.serial(file, async () => {
       const current = await fs.readFile(file, 'utf8')
-      await this.captureContent(file, current, '浏览历史时记录')
+      await this.captureContent(file, current, '查看历史时自动保存')
       const record = await this.read(file)
-      return { current, limit: await this.limit(), entries: record.entries.map(({ content: _content, ...meta }) => meta) }
+      const entries = record.entries.map(({ content, ...meta }) => ({
+        ...meta,
+        // Keep previously recorded snapshots readable without rewriting their metadata.
+        reason: meta.reason === '浏览历史时记录' ? '查看历史时自动保存' : meta.reason,
+        matchesCurrent: content === current,
+      }))
+      return { current, limit: await this.limit(), entries }
     })
   }
   async version(file: string, id: string): Promise<HistoryVersion> {

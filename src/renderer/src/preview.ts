@@ -244,6 +244,11 @@ export function currentPreviewSignal(): AbortSignal | undefined {
   return last?.controller.signal
 }
 
+/** A delayed render may still belong to the previous draft or tab. */
+export function matchesPreviewSource(container: HTMLElement, filePath: string | null, text: string) {
+  return last?.container === container && last.filePath === filePath && last.text === text
+}
+
 const renderedListeners = new Set<(container: HTMLElement, filePath: string | null) => void>()
 export function onPreviewRendered(listener: (container: HTMLElement, filePath: string | null) => void): () => void {
   renderedListeners.add(listener)
@@ -272,7 +277,7 @@ export function renderPreview(scroller: HTMLElement, container: HTMLElement, tex
 
 /** Search navigation needs the same revision that produced the source offsets. */
 export function ensurePreview(scroller: HTMLElement, container: HTMLElement, text: string, filePath: string) {
-  if (last?.container === container && last.filePath === filePath && last.text === text) return last.ready
+  if (last && matchesPreviewSource(container, filePath, text)) return last.ready
   return renderPreview(scroller, container, text, filePath)
 }
 

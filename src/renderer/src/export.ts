@@ -48,6 +48,14 @@ async function toDataUrl(url: string): Promise<string | null> {
 export async function buildStandaloneHtml(previewEl: HTMLElement, title: string): Promise<string> {
   const { theme, style, texture, accent } = currentAppearance()
   const clone = clonePreviewForExport(previewEl)
+  // Workspace links and image diagnostics contain resolved filesystem paths.
+  // Keep only their display text on the copy shared by HTML and PDF.
+  for (const link of clone.querySelectorAll('a[data-wikilink]')) {
+    link.replaceWith(...link.childNodes)
+  }
+  for (const error of clone.querySelectorAll('.image-error[data-image-error]')) {
+    error.replaceWith(error.querySelector('.image-error-alt')?.textContent || '图片加载失败')
+  }
   const scale = document.documentElement.style.getPropertyValue('--font-scale')
   if (scale) clone.style.setProperty('--font-scale', scale)
   // The SVG is rendered with light labels in dark mode, even on white paper.
@@ -65,12 +73,13 @@ export async function buildStandaloneHtml(previewEl: HTMLElement, title: string)
   // embed local/remote images as data URLs so the file is truly standalone
   const imgs = Array.from(clone.querySelectorAll('img'))
   for (const img of imgs) {
+    img.removeAttribute('data-image-path')
+    img.removeAttribute('data-image-status')
     const src = img.getAttribute('src') ?? ''
-    if (!src) { img.replaceWith(document.createTextNode(img.alt)); continue }
     if (src.startsWith('data:')) continue
-    const data = await toDataUrl(src)
+    const data = src && await toDataUrl(src)
     if (data) img.src = data
-    else img.remove()
+    else img.replaceWith(img.alt || '图片加载失败')
   }
 
   // embed KaTeX woff2 fonts only when the document actually contains math
