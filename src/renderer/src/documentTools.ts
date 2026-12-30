@@ -16,7 +16,7 @@ export interface DocumentToolsContext {
   mutate<T>(operation: () => Promise<T>, paths: string[]): Promise<T>
 }
 
-function showHistoryDiff(pre: HTMLElement, version: string, current: string) {
+export function renderLineDiff(pre: HTMLElement, version: string, current: string) {
   const text = lineDiff(version, current)
   pre.replaceChildren()
   pre.scrollTop = 0
@@ -53,7 +53,7 @@ export function openHistory(ctx: DocumentToolsContext) {
           el.classList.toggle('selected', el === b)
           el.setAttribute('aria-pressed', String(el === b))
         })
-        showHistoryDiff(diff, version.content, expected)
+        renderLineDiff(diff, version.content, expected)
         restore.hidden = version.content === expected
         d.status.textContent = restore.hidden ? '此版本与当前内容相同。' : '− 为历史内容，+ 为当前内容。'
       }, list)
