@@ -614,6 +614,34 @@ app.whenReady().then(async () => {
   check('tool search filters names and groups, skips disabled actions and ignores Enter while composing')
   await run(`__features.openFile(${JSON.stringify(file)})`)
   await command('document-tools')
+  const searchTitle = '书库搜索与替换'
+  const noteBeforeSearch = await fs.readFile(file, 'utf8')
+  for (const term of ['查找', '搜索', '全文', '替换', '全文查找', '全文搜索', '书库 查找', '书库查找', '查找替换', '查找与替换', searchTitle]) {
+    assert.deepEqual(await filterTools(term), [searchTitle], term)
+  }
+  assert.equal(await run(`document.querySelector('.tool-menu .tool-first').closest('section').getAttribute('aria-label')`), '书库与工作区')
+  assert.equal(await run(`document.querySelector('.tool-menu .tool-first').dataset.accelerator`), process.platform === 'darwin' ? '⇧⌘F' : 'Ctrl+Shift+F')
+  // Simulate a second tool adopting the same alias. An exact label wins, and
+  // clearing the filter restores the unfiltered order.
+  await run(`document.querySelector('[data-command=templates]').dataset.alias = '${searchTitle}'`)
+  assert.deepEqual(await filterTools(searchTitle), [searchTitle, '文档模板'])
+  assert.equal(await run(`document.querySelector('.tool-menu .tool-first').dataset.command`), 'advanced-search')
+  assert.deepEqual(await filterTools(''), tools)
+  await filterTools('查找')
+  await toolKey('ArrowDown', true)
+  await toolKey('Enter', true)
+  assert.ok(await run(`document.activeElement.matches('.tool-search input')`))
+  await toolKey('ArrowDown')
+  assert.equal(await run('document.activeElement.dataset.command'), 'advanced-search')
+  await toolKey('ArrowUp')
+  await toolKey('Enter')
+  await until(`document.querySelector('dialog[open] h2')?.textContent === '${searchTitle}'`)
+  assert.ok(await run(`document.activeElement.matches('input[aria-label="搜索内容"]') &&
+    !document.querySelector('dialog[open] .batch-preview, dialog[open] .search-hit')`))
+  assert.equal(await fs.readFile(file, 'utf8'), noteBeforeSearch)
+  await close()
+  check('library search aliases yield a single labelled command, prefer exact names and open an untouched search dialog')
+  await command('document-tools')
   assert.deepEqual(await filterTools('切换大纲'), ['切换大纲'])
   assert.equal(await run(`document.querySelector('[data-command="toggle-outline"]').disabled`), false)
   assert.deepEqual(await filterTools('阅读排版'), ['阅读排版'])
