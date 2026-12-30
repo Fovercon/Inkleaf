@@ -1,40 +1,94 @@
+import '../styles/searchTools.css'
 import { element, input, toolDialog, type ToolDialog } from './toolDialog'
-import { lineDiff, type DocumentToolsContext } from './documentTools'
+import { renderLineDiff, type DocumentToolsContext } from './documentTools'
 import type { BatchPreview, SearchMatch, SearchOptions } from '../../shared/knowledge'
 import { searchSnippet } from './searchResult'
 
-/** Reviewable per-file changes; main process owns the actual prepared contents. */
-export function showBatch(d: ToolDialog, preview: BatchPreview, ctx: DocumentToolsContext) {
-  const box = element('section', '', 'batch-preview'), selected = new Set(preview.files.map(f => f.path))
-  d.body.querySelector('.batch-preview')?.remove(); d.body.append(box)
-  box.append(element('p', `${preview.files.length} 个文件将修改。取消或关闭不会写入。`, 'tool-hint'))
-  for (const file of preview.files) {
-    const details = element('details'), summary = element('summary'), label = element('label')
-    const checked = element('input'); checked.type = 'checkbox'; checked.checked = true
-    checked.setAttribute('aria-label', `修改 ${file.path}`)
-    checked.onchange = () => checked.checked ? selected.add(file.path) : selected.delete(file.path)
-    checked.onclick = e => e.stopPropagation()
-    label.append(checked, document.createTextNode(` ${file.path.slice(preview.root.length + 1)} · ${file.count} 处`)); summary.append(label)
+/** Render only the first diff eagerly. The main process owns the prepared
+ * changes. The checkboxes are the only source for both counts and writes. */
+function showBatch(d: ToolDialog, preview: BatchPreview, ctx: DocumentToolsContext, tags = false) {
+  const box = element('section', '', 'batch-preview')
+  const header = element('div', '', 'batch-summary')
+  const hint = element('p', preview.files.length ? '关闭不会写入。' : '没有需要修改的内容。', 'tool-hint')
+  const all = element('button', '全选'), none = element('button', '取消全选')
+  header.append(hint)
+  if (preview.files.length) header.append(all, none)
+  box.append(header)
+
+  const rows = preview.files.map((file, i) => {
+    const row = element('div', '', 'batch-row')
+    const check = element('input')
+    check.type = 'checkbox'
+    check.checked = true
+    check.setAttribute('aria-label', '修改 ' + file.path)
+    check.onchange = updateScope
+    const details = element('details'), summary = element('summary')
+    const path = file.path.slice(preview.root.length + 1)
+    summary.append(document.createTextNode(path), element('span', file.count + ' 处'))
     details.append(summary)
-    details.addEventListener('toggle', () => {
-      if (details.open && !details.querySelector('.tool-diff')) {
-        details.append(element('pre', lineDiff(file.before, file.after), 'tool-diff'))
-      }
-    })
-    box.append(details)
-  }
-  d.button('应用选中文件', async () => {
-    if (!selected.size) throw new Error('请至少选择一个文件')
-    const result = await ctx.mutate(() => window.mdr.batchApply(preview.id, [...selected]), [...selected])
-    box.replaceChildren(element('h3', `完成 ${result.completed.length} 个文件`))
+    function render() {
+      if (!details.open || details.querySelector('pre')) return
+      const diff = element('pre', '', 'tool-diff')
+      diff.setAttribute('aria-label', path + ' 的修改对比')
+      diff.tabIndex = 0
+      renderLineDiff(diff, file.before, file.after)
+      details.append(diff)
+    }
+    if (i === 0) {
+      details.open = true
+      render()
+    }
+    details.ontoggle = render
+    row.append(check, details)
+    box.append(row)
+    return { file, check }
+  })
+
+  const selected = () => rows.filter(row => row.check.checked).map(row => row.file)
+  const apply = d.button('', async () => {
+    const paths = selected().map(file => file.path)
+    if (!paths.length || !box.isConnected) return
+    const result = await ctx.mutate(() => window.mdr.batchApply(preview.id, paths), paths)
+    box.replaceChildren(element('h3', '完成 ' + result.completed.length + ' 个文件'))
     const report = element('pre', [
       ...result.completed.map(p => '已完成：' + p),
       ...(result.failed ? ['失败：' + result.failed.path + '\n' + result.failed.error] : []),
       ...result.pending.map(p => '未处理：' + p),
     ].join('\n'), 'tool-diff')
     box.append(report)
-    d.status.textContent = result.failed ? '操作已停止。已完成文件可从文档历史恢复；其余文件请重新预览。' : '修改已保存，旧内容可从文档历史恢复。'
-  }, box).disabled = !preview.files.length
+    d.status.textContent = result.failed ? '操作已停止。已完成文件可从文档历史恢复，其余文件请重新预览。' : '修改已保存，旧内容可从文档历史恢复。'
+  }, header)
+  apply.className = 'tool-primary batch-apply'
+  apply.setAttribute('aria-live', 'polite')
+  function updateScope() {
+    const files = selected()
+    const count = files.reduce((total, file) => total + file.count, 0)
+    const scope = files.length + ' 个文件中的 ' + count + ' 处'
+    apply.textContent = tags ? '修改 ' + scope + '标签' : '替换 ' + scope
+    apply.disabled = !files.length
+    all.disabled = files.length === rows.length
+    none.disabled = !files.length
+  }
+  function setChecked(value: boolean) {
+    for (const row of rows) row.check.checked = value
+    updateScope()
+  }
+  all.onclick = () => setChecked(true)
+  none.onclick = () => setChecked(false)
+  updateScope()
+  d.body.append(box)
+  // Move keyboard focus to a safe review control, never to the write action.
+  const reveal = () => box.scrollIntoView({ block: 'start' })
+  reveal()
+  const first = rows[0]?.check
+  if (first) {
+    first.focus({ preventScroll: true })
+    // Reflowing the form onto a second row can push the entire diff below
+    // the fold. Stop following the first row as soon as the user moves on.
+    const resize = new ResizeObserver(reveal)
+    resize.observe(d.body)
+    first.addEventListener('blur', () => resize.disconnect(), { once: true })
+  }
 }
 
 export function openAdvancedSearch(ctx: DocumentToolsContext, openHit: (hit: SearchMatch) => Promise<void>, initialQuery = '') {
@@ -80,6 +134,7 @@ export function openAdvancedSearch(ctx: DocumentToolsContext, openHit: (hit: Sea
     if (d.dialog.open && document.activeElement === document.body) fields.query.field.focus({ preventScroll: true })
   })
   d.button('预览替换', async () => {
+    invalidate()
     await ctx.save(); const preview = await window.mdr.replacePreview(options(), fields.replacement.field.value)
     results.replaceChildren(); showBatch(d, preview, ctx)
   })
@@ -87,9 +142,15 @@ export function openAdvancedSearch(ctx: DocumentToolsContext, openHit: (hit: Sea
 }
 
 export function openTagRename(ctx: DocumentToolsContext, initial = '') {
-  if(!ctx.root()) return
-  const d=toolDialog('标签批量改名',true), from=input('原标签',initial), to=input('新标签')
-  for(const f of [from.field,to.field]) f.addEventListener('input',()=>d.body.querySelector('.batch-preview')?.remove())
-  d.body.append(from.wrap,to.wrap,element('p','同时处理精确标签及其子层级。代码、链接和普通文字保持原样。','tool-hint'))
-  d.button('预览改名',async()=>{ await ctx.save(); showBatch(d,await window.mdr.tagPreview(from.field.value.trim().replace(/^#/,''),to.field.value.trim().replace(/^#/,'')),ctx) })
+  if (!ctx.root()) return
+  const d = toolDialog('标签批量改名', true), from = input('原标签', initial), to = input('新标签')
+  const invalidate = () => d.body.querySelector('.batch-preview')?.remove()
+  for (const field of [from.field, to.field]) field.addEventListener('input', invalidate)
+  d.body.append(from.wrap, to.wrap, element('p', '同时处理精确标签及其子层级。代码、链接和普通文字保持原样。', 'tool-hint'))
+  d.button('预览改名', async () => {
+    invalidate()
+    await ctx.save()
+    const preview = await window.mdr.tagPreview(from.field.value.trim().replace(/^#/, ''), to.field.value.trim().replace(/^#/, ''))
+    showBatch(d, preview, ctx, true)
+  })
 }
