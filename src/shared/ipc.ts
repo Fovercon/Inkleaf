@@ -28,7 +28,7 @@ export interface ConfirmOptions {
 export type SaveFailureChoice = 'stay' | 'retry' | 'copy' | 'discard'
 
 export interface FsEvent {
-  event: string
+  event: 'add' | 'change' | 'unlink' | 'addDir' | 'unlinkDir' | 'index' | 'watch-error'
   path: string
 }
 

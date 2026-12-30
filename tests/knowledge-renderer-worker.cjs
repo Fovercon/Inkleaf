@@ -434,7 +434,41 @@ app.whenReady().then(async () => {
   await window.webContents.sendInputEvent({type:'keyUp',keyCode:'Escape'})
   await until(`!document.querySelector('dialog')`)
   check('tools fit a narrow window and Escape closes the modal')
-  // Additional vertical feature scenarios are appended here as their contracts land.
+  // Fail watcher setup entirely. Exercise the real editor and IPC without
+  // allowing an OS event to mask a missing application-side index update.
+  const tagsRoot = path.join(temporary, 'unwatched'), first = path.join(tagsRoot, 'First.md')
+  await fs.mkdir(tagsRoot)
+  await fs.writeFile(first, '# First\n')
+  await fs.writeFile(path.join(tagsRoot, 'Second.md'), '#雨天\n')
+  const chokidar = require('chokidar'), watch = chokidar.watch
+  chokidar.watch = () => { throw Object.assign(new Error('watch unavailable'), { code: 'EMFILE' }) }
+  try { await run('__knowledge.openLibrary(' + JSON.stringify(tagsRoot) + ')') }
+  finally { chokidar.watch = watch }
+  await run('__knowledge.openFile(' + JSON.stringify(first) + ')')
+  await run('document.querySelector("#tab-tags").click()')
+  await until('document.querySelector("[data-tag=雨天] .tg-count")?.textContent === "1"')
+  await until('document.querySelector("#library-watch-warning")?.hidden === false')
+  const editTags = text => run('__knowledge.documentTools.edit(__knowledge.runtime.currentFile, __knowledge.editor.getContent(), ' + JSON.stringify(text) + ')')
+  await editTags('# First\n#雨天 #散文\n')
+  await until('document.querySelector("[data-tag=雨天] .tg-count")?.textContent === "2"')
+  await run('document.querySelector("[data-tag=雨天]").click()')
+  await until('document.querySelectorAll(".tagfile-item").length === 2')
+  await editTags('# First\n#晴天\n')
+  await until('document.querySelectorAll(".tagfile-item").length === 1 && document.querySelector(".tagfile-item .ri-name").textContent === "Second.md"')
+  assert.equal(await run('document.querySelector(".tag-header .tg-count").textContent'), '1')
+  await run('__knowledge.undo(); __knowledge.saveAllDocuments()')
+  await until('document.querySelectorAll(".tagfile-item").length === 2')
+  assert.equal(await run('document.querySelector(".tag-header .tg-count").textContent'), '2')
+  await run('document.querySelector(".tag-back").click()')
+  await until('!!document.querySelector("[data-tag=散文]")')
+  await run('document.querySelector("[data-tag=散文]").click()')
+  await until('document.querySelector(".tagfile-item .ri-name")?.textContent === "First.md"')
+  await editTags('# First\n')
+  await until('!document.querySelector(".tagfile-item") && document.querySelector("[data-tag=雨天] .tg-count")?.textContent === "1"')
+  assert.equal(await run('document.querySelector("[data-tag=散文]") === null'), true)
+  await run('__knowledge.openLibrary(' + JSON.stringify(root) + ')')
+  assert.equal(await run('document.querySelector("#library-watch-warning").hidden'), true)
+  check('saving, renaming, undo and removing tags keep a live filter in sync when file watching fails')
   console.log(`${checks} knowledge UI checks passed`)
   await flushSessionWrites(); window.destroy(); app.exit(0)
 }).catch(error => { console.error(error); app.exit(1) })
