@@ -26,8 +26,46 @@ module.exports = async ({ lib, openOutlineFile, run, until, switchLayout, checks
   const hit = '[...CSS.highlights.get("inkleaf-find-current")][0]'
   const top = '__layout.previewScroll.scrollTop'
   await run('__layout.editor.focus()')
+  const original = await run('__layout.editor.getContent()')
+  await type('临时插入')
+  await until('__layout.editor.getContent().includes("临时插入")')
+  await press('z', 90, process.platform === 'darwin' ? 4 : 2)
+  assert.equal(await run('__layout.editor.getContent()'), original)
   await find()
   await until('!!document.querySelector(".cm-search")')
+  const controls = await run(`(() => {
+    const panel = document.querySelector('.cm-search')
+    const editor = document.querySelector('#editor-host')
+    const original = editor.style.maxWidth
+    try {
+      editor.style.maxWidth = '260px'
+      const fields = [...panel.querySelectorAll('.cm-textfield')]
+      const captions = [...panel.querySelectorAll('.cm-button, label')]
+      return {
+        fields: fields.map(field => [field.placeholder, field.getAttribute('aria-label')]),
+        captions: captions.map(control => control.textContent.trim()),
+        close: panel.querySelector('[name=close]').getAttribute('aria-label'),
+        fits: panel.clientWidth <= 260 && panel.scrollWidth <= panel.clientWidth &&
+          captions.every(control => control.clientWidth > 0 && control.scrollWidth <= control.clientWidth + 1)
+      }
+    } finally { editor.style.maxWidth = original }
+  })()`)
+  assert.deepEqual(controls.fields, [['查找', '查找'], ['替换', '替换']])
+  assert.deepEqual(controls.captions, ['下一个', '上一个', '全选匹配项', '区分大小写', '正则表达式', '全字匹配', '替换', '全部替换'])
+  assert.equal(controls.close, '关闭')
+  assert.ok(controls.fits, 'Chinese search and replace controls must fit a narrow editor')
+  // Exercise the system clipboard inside CI's isolated X display only.
+  if (process.platform === 'linux' && process.env.GITHUB_ACTIONS === 'true') {
+    await type('核对焦点')
+    await run('document.querySelector(".cm-search [name=search]").select()')
+    await press('c', 67, 2)
+    await run('document.querySelector(".cm-search [name=replace]").focus()')
+    await press('v', 86, 2)
+    await until('document.activeElement.value === "核对焦点"')
+    assert.equal(await run('__layout.editor.getContent()'), original)
+    checks.push('Ctrl+C and Ctrl+V target focused editor search fields without changing the document')
+  }
+  checks.push('editor Find opens from the focused source and Chinese controls fit at 260px')
   await escape()
   await until('!document.querySelector(".cm-search")')
   await switchLayout('reading')

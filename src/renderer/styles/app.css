@@ -1340,6 +1340,38 @@ body:not(.immersive) :is(#editor-pane, #preview-pane).scrolled > .pane-heading {
   outline: none;
 }
 #editor-host .cm-searchMatch-selected { outline: 1px solid var(--accent); }
+#editor-host .cm-panels:has(.cm-search) {
+  max-height: 48%;
+  overflow: auto;
+  color: var(--text);
+  background: var(--panel);
+  border-color: var(--border);
+}
+#editor-host .cm-panel.cm-search {
+  padding: 6px 36px 6px 10px;
+  font: 13px/1.6 var(--font-ui);
+}
+#editor-host .cm-search :is(.cm-textfield, .cm-button, label) {
+  display: inline-flex;
+  align-items: center;
+  vertical-align: middle;
+  white-space: nowrap;
+  font: inherit;
+  margin: 3px 6px 3px 0;
+}
+#editor-host .cm-search :is(.cm-textfield, .cm-button) {
+  max-width: calc(100% - 6px);
+  padding: 3px 8px;
+  color: inherit;
+  background: var(--bg);
+  border: 1px solid var(--border-strong);
+  border-radius: 5px;
+}
+#editor-host .cm-search .cm-textfield { width: 14em; }
+#editor-host .cm-search input[type=checkbox] { margin: 0 4px 0 0; accent-color: var(--accent); }
+#editor-host .cm-search [name=close] { top: 8px; width: 28px; height: 28px; font-size: 18px; color: inherit; }
+#editor-host .cm-search button:hover { background: var(--accent-soft); }
+#editor-host .cm-search :focus-visible { outline: 2px solid var(--accent); }
 #editor-host .cm-lineNumbers .cm-gutterElement { font-size: 11px; }
 #statusbar { height: 30px; display: flex; align-items: center; gap: 16px; flex: none; padding: 0 18px; border-top: 1px solid var(--border); background: var(--panel); color: var(--text-dim); font-size: 12px; z-index: 25; }
 #reading-progress:not([hidden]) { display: flex; align-items: center; gap: 10px; font-variant-numeric: tabular-nums; }
