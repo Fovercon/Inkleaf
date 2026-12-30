@@ -16,6 +16,7 @@ import { EditorPane, SaveConflict, writeDraft } from './editor'
 import { clearPreview, currentPreviewSignal, renderPreview, ensurePreview, snapshotForExport, handleLinkClick, setTaskToggleHandler, onPreviewRendered } from './preview'
 import { DocumentOutline } from './outline'
 import { jumpInPreview } from './readingNavigation'
+import { setupReadingFind } from './readingFind'
 import { setupSync } from './syncScroll'
 import { preserveReadingPosition } from './readingPosition'
 import { setupLightbox } from './lightbox'
@@ -1689,6 +1690,7 @@ async function boot() {
   applyFocusModes()
   editor.setTypewriter(getState().typewriter)
   setupFocusHighlight(previewScroll, preview, editor)
+  setupReadingFind(previewScroll, preview)
   setupEditorCallbacks()
   setupUpdater(() => serializeNavigation(saveAllDocuments))
   setupPreviewScroll()

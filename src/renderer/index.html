@@ -240,8 +240,21 @@
       <section id="editor-pane" aria-label="Markdown 编辑器"><div class="pane-heading"><span>编辑</span><small>MARKDOWN</small></div><div id="editor-host"></div></section>
       <div class="resizer" id="resizer-editor" role="separator" aria-orientation="vertical" aria-controls="editor-pane" aria-label="编辑区宽度" tabindex="0"></div>
   <section id="preview-pane" aria-label="阅读预览">
-    <div class="pane-heading"><span>阅读</span><nav id="breadcrumb" aria-label="文档所在目录"></nav><button id="btn-ai-reader" title="AI 问询：解释选文或打开侧栏引用全文" aria-label="AI 问询" class="tb"><svg class="icon"><use href="#i-chat"/></svg>问询</button></div>
+    <div class="pane-heading">
+      <span>阅读</span><nav id="breadcrumb" aria-label="文档所在目录"></nav>
+      <button id="btn-reading-find" class="tb" title="在当前文档中查找" data-shortcut="CmdOrCtrl+F" aria-label="在当前文档中查找" aria-controls="reading-find" aria-expanded="false"><svg class="icon"><use href="#i-search"/></svg></button>
+      <button id="btn-ai-reader" title="AI 问询：解释选文或打开侧栏引用全文" aria-label="AI 问询" class="tb"><svg class="icon"><use href="#i-chat"/></svg>问询</button>
+    </div>
     <div id="preview-scroll"><div id="preview" class="md-preview"></div></div>
+    <div id="reading-find" role="search" aria-label="在当前文档中查找" hidden>
+      <input id="reading-find-input" role="searchbox" placeholder="在当前文档中查找" aria-label="在当前文档中查找" aria-describedby="reading-find-count" autocomplete="off" spellcheck="false">
+      <span id="reading-find-count" role="status" aria-live="polite"></span>
+      <div class="reading-find-actions">
+        <button id="reading-find-prev" class="tb" title="上一个匹配 (Shift+Enter)" aria-label="上一个匹配" disabled><svg class="icon"><use href="#i-up"/></svg></button>
+        <button id="reading-find-next" class="tb" title="下一个匹配 (Enter)" aria-label="下一个匹配" disabled><svg class="icon"><use href="#i-up"/></svg></button>
+        <button id="reading-find-close" class="tb" title="关闭查找 (Esc)" aria-label="关闭查找">×</button>
+      </div>
+    </div>
     <button id="back-top" title="返回顶部" aria-label="返回顶部"><svg class="icon"><use href="#i-up"/></svg></button>
   </section>
     </div>
