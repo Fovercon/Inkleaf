@@ -14,11 +14,11 @@ async function until(check: () => boolean, message: string) {
   assert.fail(message)
 }
 class Watcher {
-  private handlers = new Map<string, (file: string) => void>()
+  private handlers = new Map<string, (value: string | Error) => unknown>()
   closed = false
   constructor(readonly root: string) {}
-  on(event: string, fn: (file: string) => void) { this.handlers.set(event, fn); return this }
-  emit(event: string, file: string) { this.handlers.get(event)?.(file) }
+  on(event: string, fn: (value: string | Error) => unknown) { this.handlers.set(event, fn); return this }
+  emit(event: string, value: string | Error) { return this.handlers.get(event)?.(value) }
   async close() { this.closed = true }
 }
 async function fixture(t: TestContext) {
@@ -30,12 +30,14 @@ async function fixture(t: TestContext) {
   const cache = path.join(profile, 'index.json'), session = path.join(profile, 'session.json')
   await fs.writeFile(cache, JSON.stringify({ version: 2, root, entries: [{ path: a, title: 'A', tags: ['initial'], links: [], frontmatter: {}, sha256: createHash('sha256').update(raw).digest('hex') }] }))
   const handlers = new Map<string, (...args: any[]) => any>(), watchers: Watcher[] = []
+  const events: { event: string; path: string }[] = []
+  Object.assign(globalThis, { __ipcRaceWindow: { webContents: { send: (_channel: string, payload: any) => events.push(payload) } } })
   Object.assign(globalThis, { __ipcRaceProfile: profile, __ipcRaceHandlers: handlers, __ipcRaceWatch: (root: string) => { const watcher = new Watcher(root); watchers.push(watcher); return watcher } })
   const bundle = await build({ stdin: { contents: `export {registerIpc,getLibraryRoot} from './src/main/ipc';export {resolveName,queryTags,listNames} from './src/main/index-service';export {CH} from './src/shared/ipc'`, resolveDir: repository }, bundle: true, write: false, format: 'cjs', platform: 'node', logLevel: 'silent', plugins: [{ name: 'controlled-host', setup(builder) {
     builder.onResolve({ filter: /^electron$/ }, () => ({ path: 'electron', namespace: 'fixture' }))
     builder.onResolve({ filter: /^chokidar$/ }, () => ({ path: 'chokidar', namespace: 'fixture' }))
     builder.onLoad({ filter: /.*/, namespace: 'fixture' }, args => ({ contents: args.path === 'electron'
-      ? `export const app={getPath:()=>globalThis.__ipcRaceProfile};export const ipcMain={handle:(channel,fn)=>globalThis.__ipcRaceHandlers.set(channel,fn)};export const BrowserWindow={getAllWindows:()=>[],fromWebContents:()=>null};export const dialog={};export const shell={};export const Menu={};`
+      ? `export const app={getPath:()=>globalThis.__ipcRaceProfile};export const ipcMain={handle:(channel,fn)=>globalThis.__ipcRaceHandlers.set(channel,fn)};export const BrowserWindow={getAllWindows:()=>[globalThis.__ipcRaceWindow],fromWebContents:()=>null};export const dialog={};export const shell={};export const Menu={};`
       : `export default {watch:root=>globalThis.__ipcRaceWatch(root)}` }))
   } }] })
   const module = { exports: {} as any }
@@ -44,9 +46,9 @@ async function fixture(t: TestContext) {
   api.registerIpc()
   const invoke = (channel: string, ...args: any[]) => handlers.get(channel)!({}, ...args)
   t.after(async () => { await invoke(api.CH.libClose); await fs.rm(temporary, { recursive: true, force: true }) })
-  return { api, invoke, root, profile, temporary, a, cache, session, watchers }
+  return { api, invoke, root, profile, temporary, a, cache, session, watchers, events }
 }
-async function pause(method: 'readFile' | 'readdir' | 'writeFile', filename: string) {
+async function pause(method: 'readFile' | 'readdir' | 'writeFile' | 'realpath', filename: string) {
   const original = fs[method]
   let release!: () => void, reached!: () => void
   const gate = new Promise<void>(resolve => { release = resolve })
@@ -59,6 +61,102 @@ async function pause(method: 'readFile' | 'readdir' | 'writeFile', filename: str
   }
   return { entered, release, restore() { (fs as any)[method] = original; release() } }
 }
+
+test('without watch events, saves, undo and history restore immediately update tag counts and results', async t => {
+  const { api, invoke, root, a, events } = await fixture(t)
+  const b = path.join(root, 'B.md')
+  await fs.writeFile(a, '# A\n')
+  await fs.writeFile(b, '# B\n')
+  await invoke(api.CH.libOpen, root)
+  await until(() => api.resolveName('B') === b, 'Initial scan must finish')
+  const save = (file: string, text: string) => invoke(api.CH.fsWrite, file, text)
+  const matches = (tag: string) => invoke(api.CH.indexFilesByTag, tag)
+  await save(a, '#雨天')
+  assert.deepEqual(api.queryTags(), [{ tag: '雨天', count: 1 }])
+  await save(a, '#雨天 #散文')
+  assert.deepEqual(matches('散文'), [a])
+  await save(b, '#雨天 #雨天')
+  assert.equal(api.queryTags()[0].count, 2)
+  await save(a, '#晴天')
+  assert.deepEqual(matches('雨天'), [b])
+  assert.deepEqual(matches('晴天'), [a])
+  assert.deepEqual(matches('散文'), [])
+  await save(b, '')
+  await save(a, '')
+  assert.deepEqual(api.queryTags(), [])
+  await save(a, '#晴天')
+  const saved = createHash('sha256').update('#雨天 #散文').digest('hex')
+  await invoke(api.CH.historyRestore, a, saved, '#晴天')
+  assert.deepEqual(matches('散文'), [a])
+  assert.deepEqual(matches('雨天'), [a])
+  const notifications = events.filter(event => event.path === a || event.path === b)
+  assert.equal(notifications.length, 8)
+  assert(notifications.every(event => event.event === 'index'), 'Do not request a tree scan or reload the open editor for an owned write')
+  assert.deepEqual(await invoke(api.CH.fsWrite, a, '#conflict', 'stale'), { disk: '#雨天 #散文' })
+  assert.deepEqual(matches('conflict'), [])
+})
+
+test('saves supersede stale watcher reads, suppress identical echoes and notify after indexing real external edits', async t => {
+  const { api, invoke, root, a, watchers, events } = await fixture(t)
+  await invoke(api.CH.libOpen, root)
+  await until(() => api.resolveName('A') === a, 'Initial scan must finish')
+  const paused = await pause('readFile', a)
+  const updates = () => events.filter(event => event.path === a).map(event => event.event)
+  try {
+    const slow = watchers[0].emit('change', a)
+    await paused.entered
+    assert.deepEqual(updates(), [], 'No event while the watcher read is pending')
+    await invoke(api.CH.fsWrite, a, '#saved')
+    assert.deepEqual(updates(), ['index'])
+    paused.release()
+    await slow
+    await watchers[0].emit('change', a)
+    assert.deepEqual(updates(), ['index'])
+    await fs.writeFile(a, '#other')
+    await watchers[0].emit('change', a)
+    assert.deepEqual(updates(), ['index', 'change'])
+    assert.deepEqual(api.queryTags(), [{ tag: 'other', count: 1 }])
+  } finally { paused.restore() }
+})
+
+test('watch errors notify once per open library and never disable in-app indexing', async t => {
+  const { api, invoke, root, a, watchers, events } = await fixture(t)
+  await invoke(api.CH.libOpen, root)
+  await until(() => api.resolveName('A') === a, 'Initial scan must finish')
+  const warnings = () => events.filter(event => event.event === 'watch-error')
+  assert.deepEqual(warnings(), [])
+  const failure = Object.assign(new Error('Watch unavailable'), { code: 'EMFILE' })
+  watchers[0].emit('error', failure)
+  watchers[0].emit('error', failure)
+  assert.deepEqual(warnings(), [{ event: 'watch-error', path: root }])
+  await invoke(api.CH.fsWrite, a, '#saved')
+  assert.deepEqual(api.queryTags(), [{ tag: 'saved', count: 1 }])
+  await invoke(api.CH.libClose)
+  watchers[0].emit('error', failure)
+  assert.equal(warnings().length, 1)
+})
+
+test('saving never waits for a new path to finish validation, or notifies a later library', async t => {
+  const { api, invoke, root, a, events } = await fixture(t)
+  await invoke(api.CH.libOpen, root)
+  await until(() => api.resolveName('A') === a, 'Initial scan must finish')
+  const b = path.join(root, 'B.md')
+  const paused = await pause('realpath', b)
+  try {
+    let saved = false
+    const writing = invoke(api.CH.fsWrite, b, '#new', null).then(() => { saved = true })
+    await paused.entered
+    await until(() => saved, 'A hung library reader must not prevent finishing a save or quitting')
+    await writing
+    assert.deepEqual(await fs.readFile(b, 'utf8'), '#new')
+    assert.deepEqual((await invoke(api.CH.libListFiles)).sort(), [a, b])
+    await invoke(api.CH.libClose)
+    paused.release()
+    await delay()
+    assert.equal(api.resolveName('B'), null)
+    assert(!events.some(event => event.path === b))
+  } finally { paused.restore() }
+})
 
 test('a file added while startup cache validation is paused remains in the rebuilt index', async t => {
   const { api, invoke, root, a, cache, watchers } = await fixture(t)

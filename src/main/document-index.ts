@@ -97,9 +97,14 @@ export class DocumentIndex {
     } catch { return null }
   }
 
-  async build(root: string, files: string[]): Promise<void> {
+  async build(root: string, listing: string[] | Promise<string[]>): Promise<void> {
     const generation = this.begin(root)
-    this.files = new Set(files.filter(p => within(root, p) && extension.test(p)))
+    // Accept updates immediately, including writes during a slow initial listing.
+    const files = await listing
+    if (generation !== this.generation) return
+    for (const p of files) {
+      if (!this.revisions.has(p) && within(root, p) && extension.test(p)) this.files.add(p)
+    }
     const cached = await this.readCache()
     if (generation !== this.generation) return
     for (const p of this.files) {
@@ -113,15 +118,22 @@ export class DocumentIndex {
     this.persistSoon()
   }
 
-  async update(p: string): Promise<void> {
-    if (!this.root || !within(this.root, p) || !extension.test(p)) return
+  /** Only a changed, current revision should notify index consumers. */
+  async update(p: string, saved?: string): Promise<boolean> {
+    if (!this.root || !within(this.root, p) || !extension.test(p)
+      || path.relative(this.root, p).split(path.sep).some(part => part.startsWith('.') || part === 'node_modules')) return false
     const generation = this.generation, revision = (this.revisions.get(p) ?? 0) + 1
     this.revisions.set(p, revision); this.files.add(p)
-    const doc = await this.readDocument(p)
-    if (generation !== this.generation || this.revisions.get(p) !== revision) return
-    if (doc) this.storeDocument(p, doc, this.entries.get(p))
-    else this.entries.delete(p)
+    const previous = this.entries.get(p)
+    // Only reuse text for previously validated documents. New paths must pass
+    // the reader's realpath and regular-file checks before entering the index.
+    const doc = saved !== undefined && previous
+      ? { raw: saved, mtime: Date.now(), size: Buffer.byteLength(saved) }
+      : await this.readDocument(p)
+    if (generation !== this.generation || this.revisions.get(p) !== revision || !doc) return false
+    const changed = this.storeDocument(p, doc, previous)
     this.persistSoon()
+    return changed
   }
 
   remove(p: string): void {
@@ -141,6 +153,7 @@ export class DocumentIndex {
     this.entries.set(p, cached?.sha256 === sha256
       ? { ...cached, mtime: doc.mtime, size: doc.size }
       : parseDoc(p, doc.raw, doc.mtime, doc.size, sha256))
+    return cached?.sha256 !== sha256
   }
 
   private async readCache(): Promise<Map<string, DocIndexEntry>> {

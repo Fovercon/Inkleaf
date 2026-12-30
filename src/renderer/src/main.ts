@@ -328,6 +328,10 @@ function rememberCurrentWorkspace() {
 }
 
 function setLibraryName(root: string | null) {
+  $('#library-watch-warning').hidden = true
+  activeTag = undefined
+  tagRequest++
+  $('#tag-list').replaceChildren()
   const name = root ? baseName(root) || '书库' : '我的书库'
   $('#library-name').textContent = name
   const menu = $('#library-file-menu')
@@ -904,13 +908,29 @@ function renderRecent(rename?: (path: string) => string | null) {
 
 /** 标签面板：聚合标签 → 点击展开该标签下的文档 */
 let tagRequest = 0
+let activeTag: string | undefined
+const tagFilePaths = new WeakMap<Element, string>()
+
+function refreshTags() {
+  if (getState().sidebarTab === 'tags') return renderTags(activeTag)
+}
+
 async function renderTags(selectedTag?: string, restoreTag?: string) {
   const request = ++tagRequest
+  activeTag = selectedTag
   const host = $('#tag-list')
-  host.innerHTML = ''
   const root = runtime.libraryRoot
-  const tags = await window.mdr.indexTags().catch(() => null)
+  const [tags, files] = await Promise.all([
+    window.mdr.indexTags().catch(() => null),
+    selectedTag ? window.mdr.indexFilesByTag(selectedTag).catch(() => []) : [],
+  ])
   if (request !== tagRequest || root !== runtime.libraryRoot) return
+  const expanded = new Set([...host.querySelectorAll<HTMLElement>('details[open] > summary > [data-tag]')].map(el => el.dataset.tag))
+  const focused = document.activeElement
+  const priorFile = focused && tagFilePaths.get(focused)
+  const priorTag = focused instanceof HTMLElement && host.contains(focused) ? focused.dataset.tag : undefined
+  if (selectedTag && !tags?.some(entry => entry.tag === selectedTag)) activeTag = selectedTag = undefined
+  host.replaceChildren()
   if (!tags?.length) {
     const empty = document.createElement('div')
     empty.className = 'recent-empty'
@@ -955,12 +975,13 @@ async function renderTags(selectedTag?: string, restoreTag?: string) {
         summary.setAttribute('aria-label', `${tag} 的子标签`)
         summary.append(item)
         details.append(summary)
-        if (restoreTag?.startsWith(tag + '/')) details.open = true
+        if (expanded.has(tag) || restoreTag?.startsWith(tag + '/')) details.open = true
         draw(tag + '/', details)
         parent.append(details)
       }
     }
     draw('', host)
+    restoreTag ??= priorTag
     if (restoreTag && document.activeElement === document.body) {
       host.querySelector<HTMLButtonElement>(`[data-tag="${CSS.escape(restoreTag)}"]`)?.focus()
     }
@@ -969,10 +990,12 @@ async function renderTags(selectedTag?: string, restoreTag?: string) {
   // selected: back button + files under this tag
   const back = element('button', '‹ 全部标签', 'tag-back')
   back.onclick = () => void renderTags(undefined, selectedTag)
-  host.append(back)
-  if (document.activeElement === document.body) back.focus()
-  const files = await window.mdr.indexFilesByTag(selectedTag).catch(() => [])
-  if (request !== tagRequest || root !== runtime.libraryRoot) return
+  const header = element('div', '', 'tag-header')
+  const filter = element('span', '#' + selectedTag, 'tag-filter-name')
+  filter.title = '#' + selectedTag
+  header.append(back, filter, element('span', String(files.length), 'tg-count'))
+  host.append(header)
+  if (document.activeElement === document.body && !priorFile) back.focus()
   if (!files.length) {
     const empty = document.createElement('div')
     empty.className = 'recent-empty'
@@ -985,9 +1008,12 @@ async function renderTags(selectedTag?: string, restoreTag?: string) {
     const name = p.split('/').pop() ?? p
     const dir = root && p.startsWith(root + '/') ? p.slice(root.length + 1, p.lastIndexOf('/')) : ''
     item.append(element('span', name, 'ri-name'), element('span', dir, 'ri-dir'))
+    tagFilePaths.set(item, p)
     item.addEventListener('click', (e) => void openFile(p, e.metaKey || e.ctrlKey ? { newTab: true } : undefined))
     host.appendChild(item)
+    if (p === priorFile) item.focus()
   }
+  if (priorFile && document.activeElement === document.body) back.focus()
 }
 
 function setupBackToTop() {
@@ -1186,7 +1212,7 @@ const documentTools: DocumentToolsContext = {
       for (const path of paths) tabs.invalidate(path)
       if (runtime.currentFile && paths.includes(runtime.currentFile)) await openFileNow(runtime.currentFile)
       await tree.refresh()
-      if (getState().sidebarTab === 'tags') await renderTags()
+      await refreshTags()
       void refreshBacklinks(runtime.currentFile)
       return result
     } finally { editor.setMutationLocked(false) }
@@ -1495,12 +1521,30 @@ let fsTimer: number | null = null
 const fsEvents = new Map<string, { event: string; path: string }>()
 function setupFsWatch() {
   window.mdr.onFsEvent((ev) => {
+    if (ev.event === 'watch-error') {
+      // Setup can fail before the pending openLibrary IPC returns its tree.
+      void serializeNavigation(async () => {
+        if (ev.path === runtime.libraryRoot) $('#library-watch-warning').hidden = false
+      })
+      return
+    }
+    if (ev.event === 'index') {
+      if (!isInLibrary(ev.path)) return
+      // A save already owns the current editor state. Do not queue disk reads
+      // or a directory scan just to reflect its tags and references.
+      void refreshTags()
+      if (ev.path !== runtime.libraryRoot) void refreshBacklinks(runtime.currentFile)
+      return
+    }
     fsEvents.set(ev.path, ev)
     if (fsTimer) clearTimeout(fsTimer)
     fsTimer = window.setTimeout(() => {
       fsTimer = null
       const pending = [...fsEvents.values()]
       fsEvents.clear()
+      // The index is already up to date. A slow directory refresh must not
+      // hold back tag counts or the results of the current filter.
+      void refreshTags()
       void serializeNavigation(async () => {
         if (runtime.libraryRoot) await tree.refresh()
         for (const event of pending) {
@@ -1527,7 +1571,6 @@ function setupFsWatch() {
             previewScroll.scrollTop = scroll
           } catch { /* A later unlink event or activation handles a vanished file. */ }
         }
-        if (getState().sidebarTab === 'tags') await renderTags()
         void refreshBacklinks(runtime.currentFile)
       }).catch(error => showDocumentError('文件变化处理失败', error))
     }, 300)

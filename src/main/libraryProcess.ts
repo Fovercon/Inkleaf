@@ -42,6 +42,10 @@ export class LibraryProcess implements LibraryReader {
         if (this.watching?.id === reply.id) this.watching.change(reply.change)
         return
       }
+      if ('error' in reply && this.watching?.id === reply.id) {
+        this.watching.change({ event: 'watch-error', path: this.watching.root })
+        return
+      }
       const pending = this.requests.get(reply.id)
       if (!pending) return
       this.requests.delete(reply.id)
@@ -52,6 +56,7 @@ export class LibraryProcess implements LibraryReader {
       if (child !== this.child) return
       this.child = undefined
       this.rejectAll()
+      this.watching?.change({ event: 'watch-error', path: this.watching.root })
     })
     if (this.watching) {
       const { id, root } = this.watching
