@@ -97,7 +97,8 @@ Inkleaf 是一款面向 macOS 与 Linux 的 Markdown 阅读与编辑器。暖白
 | 保存 | `⌘ S` | `Ctrl S` |
 | 快速切换文件 | `⌘ P` | `Ctrl P` |
 | 搜索工具与命令 | `⌘ ⇧ J` | `Ctrl Shift J` |
-| 全文搜索 | `⌘ ⇧ F` | `Ctrl Shift F` |
+| 当前文档查找（阅读或编辑区） | `⌘ F` | `Ctrl F` |
+| 书库全文搜索 | `⌘ ⇧ F` | `Ctrl Shift F` |
 | 新标签页打开文件 | `⌘ T` | `Ctrl T` |
 | 关闭标签页 | `⌘ ⇧ W` | `Ctrl Shift W` |
 | 显示 / 隐藏书库 | `⌘ \` | `Ctrl \` |
