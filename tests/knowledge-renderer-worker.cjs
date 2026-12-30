@@ -102,6 +102,7 @@ app.whenReady().then(async () => {
   check('property panel preserves comments, complex fields, body and CRLF; one undo restores exact source')
   const other = path.join(root, 'Other.md'); await fs.writeFile(other, '# Other\nBody\n')
   await command('advanced-search')
+  await click('替换')
   await run(`document.querySelector('input[aria-label="搜索内容"]').value='Body'; document.querySelector('input[aria-label="替换为"]').value='Replaced'`)
   await click('预览替换'); await ready()
   assert.equal(await run(`document.querySelectorAll('.batch-preview input[type="checkbox"]').length`), 2)
@@ -502,6 +503,7 @@ app.whenReady().then(async () => {
   }
   requests.length = 0
   await command('advanced-search')
+  await click('替换')
   await run(`{
     const replacement = document.querySelector('input[aria-label="替换为"]')
     replacement.value='不应写入'; replacement.focus()
@@ -578,6 +580,7 @@ app.whenReady().then(async () => {
   check('filename filtering stays local; keyboard and click explicitly search full text once, preserving the query and focus')
   await require('./batch-preview-checks.cjs')({ run, ready, click, command, key, until, files, text, check, requests, window })
   await require('./template-create-checks.cjs')({library,command,run,click,until,check})
+  await require('./library-search-checks.cjs')({ run, ready, click, command, until, window, temporary, requests, check, enter })
   console.log(`${checks} knowledge UI checks passed`)
   await flushSessionWrites(); window.destroy(); app.exit(0)
 }).catch(error => { console.error(error); app.exit(1) })

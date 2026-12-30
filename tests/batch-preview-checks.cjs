@@ -12,6 +12,7 @@ module.exports = async ({ run, ready, click, command, key, until, files, text, c
   }
   async function open() {
     await command('advanced-search')
+    await click('替换')
     await run(`document.querySelector('input[aria-label="搜索内容"]').value='水位线'
       document.querySelector('input[aria-label="替换为"]').value='水痕'`)
     await preview()
@@ -57,6 +58,7 @@ module.exports = async ({ run, ready, click, command, key, until, files, text, c
       diff.top >= body.getBoundingClientRect().top && body.scrollWidth <= body.clientWidth
   })()`))
   const invalid = async () => assert.ok(await run('!document.querySelector(".batch-apply, .batch-preview")'))
+  await click('筛选')
   for (const name of ['替换为', '路径包含', '搜索内容']) {
     await run(`(() => {
       const field = document.querySelector('input[aria-label="${name}"]')
