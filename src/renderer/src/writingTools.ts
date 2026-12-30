@@ -1,4 +1,5 @@
 import { applyTemplate, localDate } from '../../shared/markdown-tools'
+import { stripMdExt } from './util'
 import { element, input, toolDialog } from './toolDialog'
 import type { DocumentToolsContext } from './documentTools'
 interface Template { id: string; name: string; content: string }
@@ -50,7 +51,7 @@ export function openTemplates(ctx:DocumentToolsContext) {
     d.button('新模板',()=>{selected='';select.value='';name.field.value='';text.value='';name.field.focus()})
     d.button('保存模板',()=>{const n=name.field.value.trim();if(!n)throw new Error('请输入模板名称');if(store.templates.some(t=>t.name===n&&t.id!==selected))throw new Error('模板名已存在');const id=selected||crypto.randomUUID();const next={id,name:n,content:text.value};store={...store,templates:[...store.templates.filter(t=>t.id!==id),next]};write(store);selected=id;refresh();d.status.textContent='模板已保存'})
     d.button('删除模板',async()=>{if(!selected)return;if(!await window.mdr.confirm({title:'删除模板',message:'删除本机保存的这个模板？已创建的文档不会改变。',okLabel:'删除'}))return;store.templates=store.templates.filter(t=>t.id!==selected);write(store);selected='';refresh()})
-    d.button('插入当前文档',async()=>{if(!file)throw new Error('请先打开文档');const title=file.split('/').pop()!.replace(/\.(md|markdown|mdx)$/i,'');const insert=applyTemplate(text.value,title);await ctx.edit(file,expected,expected.slice(0,selection.from)+insert+expected.slice(selection.to));d.dialog.close()}).disabled=!file
-    d.button('据此新建文档',async()=>{const relative=target.field.value.trim(),title=relative.split('/').pop()!.replace(/\.(md|markdown|mdx)$/i,'');const created=await ctx.mutate(()=>window.mdr.createDocument(relative,applyTemplate(text.value,title)),[]);d.dialog.close();await ctx.open(created)}).disabled=!ctx.root()
+    d.button('插入当前文档',async()=>{if(!file)throw new Error('请先打开文档');const title=stripMdExt(file);const insert=applyTemplate(text.value,title);await ctx.edit(file,expected,expected.slice(0,selection.from)+insert+expected.slice(selection.to));d.dialog.close()}).disabled=!file
+    d.button('据此新建文档',async()=>{const relative=target.field.value.trim(),title=stripMdExt(relative);const created=await ctx.mutate(()=>window.mdr.createDocument(relative,applyTemplate(text.value,title)),[]);d.dialog.close();await ctx.open(created)}).disabled=!ctx.root()
   })
 }

@@ -660,8 +660,10 @@ app.whenReady().then(async()=>{
      const pair = await colors(label,panel)
      assert.ok(contrast(pair) >= 4.5, theme + ' ' + label + ' ' + pair)
    }
-   const primary = await run('(()=>{const s=getComputedStyle(document.querySelector("#empty-open-folder"));return [s.color,s.backgroundColor]})()')
-   assert.ok(contrast(primary) >= 4.5, theme + ' primary ' + primary)
+   for (const id of ['empty-new-file', 'empty-open-folder']) {
+     const action = await run('(()=>{const s=getComputedStyle(document.getElementById('+JSON.stringify(id)+'));return [s.color,s.backgroundColor]})()')
+     assert.ok(contrast(action) >= 4.5, theme + ' ' + id + ' ' + action)
+   }
    await run('__layout.editor.onDirtyChange(true)')
    const saveColors = () => colors('#save-state','#statusbar')
    const pending = await saveColors()

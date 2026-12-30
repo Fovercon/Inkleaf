@@ -575,6 +575,7 @@ app.whenReady().then(async () => {
   await click('关闭'); await filter('')
   assert.equal(await run(`document.querySelectorAll('.tree-name.file').length`), 4)
   check('filename filtering stays local; keyboard and click explicitly search full text once, preserving the query and focus')
+  await require('./template-create-checks.cjs')({library,command,run,click,until,check})
   console.log(`${checks} knowledge UI checks passed`)
   await flushSessionWrites(); window.destroy(); app.exit(0)
 }).catch(error => { console.error(error); app.exit(1) })

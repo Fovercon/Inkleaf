@@ -278,9 +278,10 @@
       <svg class="empty-icon" aria-hidden="true"><use href="#i-brand"/></svg>
       <h1>墨页<span>Inkleaf</span></h1>
     </div>
-    <p class="empty-description">打开一个文件夹作为书库，或将 Markdown 文件拖到这里。</p>
+    <p id="empty-description" class="empty-description">新建笔记时，先选一个文件夹作为书库。也可以直接拖入 Markdown 文件。</p>
     <div class="empty-actions">
-      <button id="empty-open-folder" class="primary"><svg class="icon"><use href="#i-folder"/></svg>打开书库<kbd data-shortcut="CmdOrCtrl+Shift+O">⇧⌘O</kbd></button>
+      <button id="empty-new-file" class="primary" aria-describedby="empty-description"><svg class="icon"><use href="#i-plus"/></svg>新建一页<kbd data-shortcut="CmdOrCtrl+N">⌘N</kbd></button>
+      <button id="empty-open-folder"><svg class="icon"><use href="#i-folder"/></svg>打开书库<kbd data-shortcut="CmdOrCtrl+Shift+O">⇧⌘O</kbd></button>
       <button id="empty-open-file"><svg class="icon"><use href="#i-file"/></svg>打开文件<kbd data-shortcut="CmdOrCtrl+O">⌘O</kbd></button>
       <button id="empty-switch-library" hidden>管理书库</button>
     </div>

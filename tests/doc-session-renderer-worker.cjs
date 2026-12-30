@@ -86,7 +86,7 @@ ipcMain.handle('doc-regression:saveFailure', (event, detail) => {
   if (context.choice === 'retry') context.failWrites = false
   return context.choice ?? 'stay'
 })
-ipcMain.handle('doc-regression:savePath', (event, _dir, _name, mode) => mode === 'copy' ? contextFor(event).copyTarget ?? null : null)
+ipcMain.handle('doc-regression:savePath', (event, _dir, _name, mode) => mode === 'copy' ? contextFor(event).copyTarget ?? null : contextFor(event).newTarget ?? null)
 ipcMain.handle('doc-regression:resolve', (event, name) => {
   const paths = [...contextFor(event).files.keys()]
   return paths.find(path => path.split('/').pop().replace(/\.md$/, '') === name) || null
@@ -161,6 +161,46 @@ app.whenReady().then(async () => {
       dirty: tab.classList.contains('dirty'),
     }
   })`)
+  await scenario('new-document-title-uses-confirmed-path-once', { libraryRoot: ROOT, lastFile: A }, async (window, context) => {
+    const create = async target => {
+      context.newTarget = target
+      await run(window, 'window.__docRegression.newFileAction()')
+      await idle(window)
+    }
+    const assertTitle = async (file, title) => {
+      const source = '# ' + title + '\n\n'
+      const state = await snapshot(window)
+      assert.equal(state.currentFile, file)
+      assert.equal(context.files.get(file), source)
+      assert.equal(state.content, source)
+      assert.deepEqual(await run(window, '[document.querySelector("#preview h1")?.textContent, document.querySelector("#outline .ol-text")?.textContent]'), [title, title])
+    }
+    await create(null)
+    assert.equal(context.attempts.length, 0)
+    assert.equal((await snapshot(window)).currentFile, A)
+    const note = ROOT + '/写在雨停以前.md'
+    await create(note)
+    await assertTitle(note, '写在雨停以前')
+    await run(window, 'window.__docRegression.saveAllDocuments()')
+    await open(window, B)
+    await open(window, note)
+    await assertTitle(note, '写在雨停以前')
+    await run(window, 'window.__docRegression.editor.replaceContent("# 自定标题")')
+    await run(window, 'window.__docRegression.saveAllDocuments()')
+    await run(window, 'window.__docRegression.tree.applyRename(' + JSON.stringify(note) + ', "改名.md")')
+    await idle(window)
+    assert.equal(context.files.get(ROOT + '/改名.md'), '# 自定标题')
+    assert.equal((await snapshot(window)).content, '# 自定标题')
+    for (const ext of ['md', 'MARKDOWN', 'mdx']) {
+      const file = ROOT + '/资料/周报.v2.' + ext
+      await create(file)
+      await assertTitle(file, '周报.v2')
+    }
+    const previous = context.files.get(A)
+    await create(A)
+    assert.equal(context.files.get(A), previous, 'never overwrite a document while creating a blank one')
+    await until(() => context.dialogs.some(d => d.message.includes('已有文件')), 'name conflict explanation')
+  })
   const route = ROOT + '/步行路线.md', notes = ROOT + '/资料/步行路线.md'
   await scenario('same-name-tabs-follow-move-rename-reorder-and-close',
     { libraryRoot: ROOT, tabs: [route, notes, C], activeIndex: 2, lastFile: C }, async window => {

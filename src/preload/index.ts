@@ -34,7 +34,7 @@ const api = {
     ipcRenderer.on('update:state', h)
     return () => ipcRenderer.removeListener('update:state', h)
   },
-  selectFolder: (): Promise<string | null> => ipcRenderer.invoke(CH.dialogOpenFolder),
+  selectFolder: (purpose: 'library' | 'new-file' = 'library'): Promise<string | null> => ipcRenderer.invoke(CH.dialogOpenFolder, purpose),
   selectFile: (): Promise<string | null> => ipcRenderer.invoke(CH.dialogOpenFile),
   saveNewFile: (dir: string, defaultName: string, mode?: 'copy'): Promise<string | null> =>
     ipcRenderer.invoke(CH.dialogSaveNewFile, dir, defaultName, mode),
