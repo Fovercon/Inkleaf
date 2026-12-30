@@ -68,6 +68,8 @@ npm run test:reading-services-ui
 npm run test:ui
 ```
 
+`test:doc-session-ui` 包含退出回归，也可以用 `npm run test:quit-ui` 单独运行。测试使用临时书库和命名管道模拟读盘阻塞，从应用外核实文档、会话和进程退出结果。
+
 Linux CI 使用 Xvfb 运行界面检查，并验证真实 AppImage 与实际安装的 `.deb`。测试使用独立配置和测试书库副本。
 
 准备进入 `main` 时运行 `npm run check:release-tree`，检查暂存或已提交的发布目录；新文件需先暂存才会被检查。

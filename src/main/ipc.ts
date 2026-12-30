@@ -2,7 +2,7 @@ import { app, ipcMain, dialog, BrowserWindow, shell, Menu, type WebContents } fr
 import fs from 'node:fs/promises'
 import fsSync from 'node:fs'
 import path from 'node:path'
-import chokidar from 'chokidar'
+import { libraryFiles, type LibraryReader } from './libraryFiles'
 import { CH, TreeNode, ConfirmOptions, FsEvent, TagCount, Backlink } from '../shared/ipc'
 import * as indexService from './index-service'
 import { localAssets } from './local-assets'
@@ -12,7 +12,7 @@ import { DocumentHistory, DiskConflict } from './document-history'
 export type { TreeNode } from '../shared/ipc'
 
 let libraryRoot: string | null = null
-let watcher: chokidar.FSWatcher | null = null
+let watcher: ReturnType<LibraryReader['watch']> | null = null
 let libraryGeneration = 0
 let libraryRequest = 0
 let fileListRevision = 0
@@ -95,53 +95,17 @@ async function patchSession(patch: Record<string, unknown>) {
   return sessionWrites
 }
 
-async function readTree(root: string): Promise<TreeNode[]> {
-  const walk = async (dir: string): Promise<TreeNode[]> => {
-    let entries: fsSync.Dirent[]
-    try {
-      entries = await fs.readdir(dir, { withFileTypes: true })
-    } catch (error) {
-      if (dir === root) throw error
-      return []
-    }
-    entries.sort((a, b) => a.name.localeCompare(b.name, 'zh-Hans-CN'))
-    const files: TreeNode[] = []
-    const dirs: TreeNode[] = []
-    for (const e of entries) {
-      if (e.name.startsWith('.') || e.name === 'node_modules') continue
-      const p = path.join(dir, e.name)
-      if (e.isDirectory()) dirs.push({ name: e.name, path: p, type: 'dir' })
-      else if (e.isFile() && /\.(md|markdown|mdx)$/i.test(e.name)) files.push({ name: e.name, path: p, type: 'file' })
-    }
-    // walk subdirectories in parallel, then attach children
-    const children = await Promise.all(dirs.map((d) => walk(d.path)))
-    dirs.forEach((d, i) => {
-      d.children = children[i]
-    })
-    // dirs first, keep name order within each group
-    return [...dirs, ...files]
-  }
-  return walk(root)
-}
-
-async function startWatch(root: string, generation: number) {
+async function startWatch(reader: LibraryReader, root: string, generation: number) {
   await stopWatch()
   if (generation !== libraryGeneration || libraryRoot !== root) return
-  watcher = chokidar.watch(root, {
-    ignored: /(^|[/\\])\.|node_modules/,
-    ignoreInitial: true,
-    awaitWriteFinish: { stabilityThreshold: 300, pollInterval: 60 },
-  })
-  const emit = (event: string) => (p: string) => {
+  watcher = reader.watch(root, ({ event, path: p }) => {
     if (generation !== libraryGeneration || libraryRoot !== root) return
     fileListRevision++
     fileListCache = null
     if (event === 'unlink' || event === 'unlinkDir') indexService.unindexPath(p)
     else void indexService.indexFile(p)
     broadcast(CH.fsEvent, { event, path: p })
-  }
-  watcher.on('add', emit('add')).on('unlink', emit('unlink')).on('change', emit('change'))
-    .on('addDir', emit('addDir')).on('unlinkDir', emit('unlinkDir'))
+  })
 }
 
 export async function stopWatch() {
@@ -150,7 +114,17 @@ export async function stopWatch() {
   if (current) await current.close().catch(() => {})
 }
 
-export function registerIpc() {
+// No window needs the in-memory index or watch. Keep the saved library and
+// tabs intact so macOS can reopen them on activation.
+export function stopLibrary() {
+  libraryGeneration++
+  fileListCache = null
+  if (libraryRoot) indexService.clearIndex()
+  return stopWatch()
+}
+
+export function registerIpc(reader: LibraryReader = libraryFiles) {
+  indexService.initializeIndex(reader)
   let indexReady = Promise.resolve()
   const relationScans = new WeakMap<WebContents, AbortController>()
   ipcMain.handle(CH.dialogOpenFolder, async () => {
@@ -184,10 +158,10 @@ export function registerIpc() {
   ipcMain.handle(CH.libOpen, async (_e, root: string) => {
     const request = ++libraryRequest
     try {
-      if (typeof root !== 'string' || !path.isAbsolute(root) || !(await fs.stat(root)).isDirectory()) return null
+      if (typeof root !== 'string' || !path.isAbsolute(root)) return null
       root = path.resolve(root)
       // Keep the previous library usable until both scanning and persistence succeed.
-      const tree = await readTree(root)
+      const tree = await reader.tree(root)
       if (request !== libraryRequest) return null
       const transition = sessionWrites.catch(() => {}).then(async () => {
         if (request !== libraryRequest) return false
@@ -209,7 +183,7 @@ export function registerIpc() {
         fileListCache = null
         indexService.clearIndex()
         localAssets.setLibraryRoot(root)
-        void startWatch(root, generation).catch(() => {})
+        void startWatch(reader, root, generation).catch(() => {})
         indexReady = (async () => {
           // The file list is taken after committing the session so it includes
           // additions made while the tree or session was being prepared.
@@ -223,7 +197,7 @@ export function registerIpc() {
     } catch { return null }
   })
 
-  ipcMain.handle(CH.libTree, () => (libraryRoot ? readTree(libraryRoot).catch(() => []) : []))
+  ipcMain.handle(CH.libTree, () => (libraryRoot ? reader.tree(libraryRoot).catch(() => null) : []))
 
   async function listFiles(root = libraryRoot, fresh = false): Promise<string[]> {
     if (!root || root !== libraryRoot) return []
@@ -231,22 +205,7 @@ export function registerIpc() {
     while (generation === libraryGeneration && root === libraryRoot) {
       const revision = fileListRevision
       if (!fresh && fileListCache?.root === root && fileListCache.generation === generation && fileListCache.revision === revision) return fileListCache.files
-      const files: string[] = []
-      const walk = async (dir: string) => {
-        let entries: fsSync.Dirent[]
-        try {
-          entries = await fs.readdir(dir, { withFileTypes: true })
-        } catch {
-          return
-        }
-        for (const e of entries) {
-          if (e.name.startsWith('.') || e.name === 'node_modules') continue
-          const p = path.join(dir, e.name)
-          if (e.isDirectory()) await walk(p)
-          else if (e.isFile() && /\.(md|markdown|mdx)$/i.test(e.name)) files.push(p)
-        }
-      }
-      await walk(root)
+      const files = await reader.list(root)
       if (generation !== libraryGeneration || root !== libraryRoot) return []
       if (revision !== fileListRevision) continue
       fileListCache = { root, generation, revision, files }
@@ -257,7 +216,7 @@ export function registerIpc() {
 
   const knowledge = new KnowledgeService(() => libraryRoot, () => String(libraryGeneration), () => listFiles(libraryRoot, true), documentHistory(), async file => {
     await indexService.indexFile(file); broadcast(CH.fsEvent, { event: 'change', path: file })
-  })
+  }, reader)
   ipcMain.handle(CH.tagPreview, (_e, from, to) => knowledge.tagPreview(from, to))
   ipcMain.handle(CH.createDocument, (_e, relative, content, existing, from) => knowledge.create(relative, content, existing, from))
   ipcMain.handle(CH.indexRelations, async (event, target: string | null, scanMentions?: boolean) => {
@@ -306,7 +265,7 @@ export function registerIpc() {
 
   ipcMain.handle(CH.fsRead, async (_e, p: string) => {
     const epoch = localAssets.epoch
-    const content = await fs.readFile(p, 'utf8')
+    const content = await reader.read(p)
     await localAssets.registerDocument(p, epoch)
     return content
   })
@@ -351,7 +310,7 @@ export function registerIpc() {
 
   ipcMain.handle(CH.fsMkdir, (_e, dir: string) => fs.mkdir(dir, { recursive: true }))
 
-  ipcMain.handle(CH.fsExists, (_e, p: string) => fsSync.existsSync(p))
+  ipcMain.handle(CH.fsExists, (_e, p: string) => reader.exists(p))
 
   ipcMain.handle(CH.dialogPickImage, async (e) => {
     const win = BrowserWindow.fromWebContents(e.sender)

@@ -27,6 +27,7 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run typecheck
+      - run: npm run test:doc-session-ui
       - run: npm run test:workspace-layout-ui
       - run: npm run test:knowledge-ui
       - run: npm run test:reading-services-ui

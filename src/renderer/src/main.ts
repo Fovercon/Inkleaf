@@ -414,11 +414,22 @@ async function openFileAction() {
 }
 
 let navigation = Promise.resolve()
+let preparingUnload: Promise<boolean> | undefined
+let interruptRead: (() => void) | undefined
 
 function serializeNavigation<T>(operation: () => Promise<T>): Promise<T> {
   const result = navigation.then(operation)
   navigation = result.then(() => {}, () => {})
   return result
+}
+
+// Navigation runs serially. Only a view refresh or target read may yield to
+// unload. Writes, conflict checks and user decisions must finish in order.
+async function waitForNavigationRead<T>(read: () => Promise<T>): Promise<T | null> {
+  if (preparingUnload) return null
+  const interrupted = new Promise<null>(resolve => { interruptRead = () => resolve(null) })
+  try { return await Promise.race([read(), interrupted]) }
+  finally { interruptRead = undefined }
 }
 
 function cachedText(session: DocSession | null): string | null {
@@ -454,19 +465,18 @@ async function resolveDraft(tab: DocSession, conflict: SaveConflict) {
     try { return await window.mdr.readFile(tab.path) }
     catch (error) { if (await window.mdr.exists(tab.path)) throw error; return null }
   }
-  await reviewSaveConflict(conflict, draft, async () => {
-    const disk = await readOriginal()
+  await reviewSaveConflict(conflict, draft, readOriginal, disk => {
     if (disk !== draft()) return new SaveConflict(tab.path, disk)
     if (active()) editor.observeDiskContent(tab.path, disk)
     tab.diskContent = disk
     tab.dirty = false
     renderTabs()
     return null
-  }, async () => {
+  }, async readAfterCopy => {
     const text = draft()
     if (!await saveDraftCopy(tab.path, text, new Set(tabs.paths()))) return false
     // The draft is safe. Reload the latest original, including changes made while the picker was open.
-    const disk = await readOriginal()
+    const disk = await readAfterCopy()
     if (draft() !== text) throw new Error('已另存副本，当前草稿又有修改，请重新核对')
     const current = active()
     if (current && disk !== null) {
@@ -638,6 +648,7 @@ type OpenDocumentOptions = { line?: number; newTab?: boolean; anchor?: string; f
 
 function openFile(path: string, opts?: OpenDocumentOptions): Promise<boolean> {
   const operation = () => serializeNavigation(async () => {
+    if (preparingUnload) return false
     if (!isInLibrary(path)) {
       // Resolve after all prior navigation has finished. Restore background tabs
       // without briefly opening another document or moving it to the top of recents.
@@ -666,10 +677,14 @@ async function openFileNow(path: string, opts?: OpenDocumentOptions): Promise<bo
     // Always validate existence and freshness before restoring a cached buffer.
     let diskContent: string
     try {
-      diskContent = await window.mdr.readFile(path)
+      const content = await waitForNavigationRead(() => window.mdr.readFile(path))
+      if (content === null) return false
+      diskContent = content
     } catch (error) {
       if (existing?.dirty) {
-        if (await window.mdr.exists(path)) throw error
+        const exists = await waitForNavigationRead(() => window.mdr.exists(path))
+        if (exists === null) return false
+        if (exists) throw error
         await resolveDraft(existing, new SaveConflict(path, null))
         return false
       }
@@ -765,8 +780,10 @@ async function removeDeletedDocuments(path: string, directory = false, keepDirty
   // Never autosave a document back to a path that has just been deleted.
   editor.clear()
   runtime.currentFile = null
-  if (next) await openFileNow(next.path)
-  else closeFileUi()
+  if (next) {
+    const opened = await openFileNow(next.path)
+    if (!opened && !editor.currentPath && tabs.count) closeFileUi(true)
+  } else closeFileUi()
 }
 
 async function newFileAction(dirOverride?: string) {
@@ -1496,7 +1513,8 @@ function setupFsWatch() {
           if (!tab) continue
           if (editor.currentPath !== event.path) { tabs.invalidate(event.path); continue }
           try {
-            const content = await window.mdr.readFile(event.path)
+            const content = await waitForNavigationRead(() => window.mdr.readFile(event.path))
+            if (content === null) return
             if (editor.currentPath !== event.path) continue
             if (editor.isDirty()) { editor.observeDiskContent(event.path, content); continue }
             if (editor.getContent() === content) continue
@@ -1761,9 +1779,11 @@ async function boot() {
 if (window.mdr.onPrepareUnload) {
   let approved = false
   window.mdr.onPrepareUnload(() => {
-    const prepared = serializeNavigation(async () => {
-      editor.setMutationLocked(true)
+    if (preparingUnload) return preparingUnload
+    interruptRead?.()
+    preparingUnload = serializeNavigation(async () => {
       try {
+        editor.setMutationLocked(true)
         if (!await saveBeforeLeaving(saveAllDocuments, tabs.all())) return false
         // The document decision is complete even if local workspace preferences are unreadable.
         try { rememberCurrentWorkspace() }
@@ -1772,12 +1792,15 @@ if (window.mdr.onPrepareUnload) {
         approved = true
         return true
       } finally {
-        if (!approved) editor.setMutationLocked(false)
+        if (!approved) {
+          preparingUnload = undefined
+          editor.setMutationLocked(false)
+        }
       }
     })
     // Keep queued navigation from opening a different document between approval and native unload.
-    navigation = prepared.then(allow => allow ? new Promise<void>(() => {}) : undefined, () => {})
-    return prepared
+    navigation = preparingUnload.then(allow => allow ? new Promise<void>(() => {}) : undefined, () => {})
+    return preparingUnload
   })
   window.addEventListener('beforeunload', event => {
     if (!approved) { event.preventDefault(); event.returnValue = '' }
