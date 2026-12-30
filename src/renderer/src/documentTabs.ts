@@ -1,4 +1,6 @@
 import type { DocSession, TabManager } from './docSession'
+import { runtime } from './state'
+import { tabLabels } from './tabLabels'
 import '../styles/documentTabs.css'
 
 export function setupDocumentTabs(
@@ -64,11 +66,13 @@ export function setupDocumentTabs(
     tab.draggable = true
     const name = document.createElement('span')
     name.className = 'tab-name'
+    const directory = document.createElement('span')
+    directory.className = 'tab-directory'
     const button = document.createElement('button')
     button.type = 'button'
     button.className = 'tab-close'
     button.textContent = '×'
-    tab.append(name, button)
+    tab.append(name, directory, button)
     const index = () => tabs.indexOf(doc.path)
     button.addEventListener('click', e => { e.stopPropagation(); close(index()) })
     tab.addEventListener('click', () => activate(index()))
@@ -118,21 +122,28 @@ export function setupDocumentTabs(
     }
     const previous = selected
     selected = undefined
+    const labels = tabLabels(tabs.paths(), runtime.libraryRoot)
     for (const [i, doc] of docs.entries()) {
       const tab = nodes.get(doc) ?? create(doc)
       const active = i === tabs.activeIndex && currentFile() === doc.path
       const button = tab.lastElementChild as HTMLButtonElement
-      if (tab.title !== doc.path) {
-        const name = doc.path.split('/').pop() ?? doc.path
+      const { name, directory, hint } = labels[i]
+      const label = directory ? name + ' · ' + directory : name
+      if (tab.dataset.tooltip !== doc.path) {
         tab.firstElementChild!.textContent = name
-        tab.title = doc.path
-        button.title = '关闭「' + name + '」标签页'
+        tab.dataset.tooltip = tab.title = doc.path
+      }
+      // Opening, closing or renaming a sibling also changes this tab's label.
+      if (tab.children[1].textContent !== hint) tab.children[1].textContent = hint
+      const closeLabel = '关闭「' + label + '」标签页'
+      if (button.getAttribute('aria-label') !== closeLabel) {
+        button.title = closeLabel
         button.setAttribute('aria-label', button.title)
       }
       if (active) selected = tab
       tab.classList.toggle('active', active)
       tab.classList.toggle('dirty', doc.dirty)
-      tab.setAttribute('aria-label', tab.firstElementChild!.textContent + (doc.dirty ? '，未保存' : ''))
+      tab.setAttribute('aria-label', label + (doc.dirty ? '，未保存' : ''))
       tab.setAttribute('aria-selected', String(active))
       tab.tabIndex = button.tabIndex = i === tabs.activeIndex ? 0 : -1
       if (bar.children[i] !== tab) bar.insertBefore(tab, bar.children[i] ?? null)

@@ -1,5 +1,18 @@
 /* Keep the title and close target still when autosave toggles the dirty dot. */
 .doc-tab { position: relative; }
+/* Let a long filename shrink before its distinguishing folder. The strip
+   scrolls horizontally when even the short titles no longer fit. */
+.doc-tab:has(.tab-directory:not(:empty)) {
+  display: grid;
+  grid-template-columns: minmax(44px, 1fr) auto auto;
+  min-width: min-content;
+}
+.doc-tab .tab-directory:empty { display: none; }
+.doc-tab .tab-directory {
+  font-size: 11px;
+  color: var(--control-secondary-ink);
+}
+.doc-tab .tab-directory::before { content: '·'; margin-right: 5px; }
 .doc-tab.dirty::before { position: absolute; left: 3px; }
 .doc-tab:not(.active):hover { background-color: var(--hover); }
 .doc-tab .tab-close { width: 22px; height: 22px; }
