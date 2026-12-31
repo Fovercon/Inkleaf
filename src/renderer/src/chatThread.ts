@@ -2,10 +2,18 @@ import type { ModelDestination, ModelMessage } from '../../shared/services'
 import type { SourcePane } from './chatWorkspace'
 import type { ModelSelection } from './modelSelection'
 
-export type ChatSource = (ModelSelection & { action: 'selection' }) | { action: 'document'; path: string; text: string; pane?: SourcePane }
+export type ChatSource = (ModelSelection & { action: 'selection' }) |
+  ({ path: string; pane?: SourcePane } & (
+    { action: 'none'; text: '' } |
+    { action: 'document'; text: string } |
+    { action: 'chapter'; text: string; startLine: number; endLine: number }
+  ))
+export const sourceNames = { none: '不引用', selection: '选文', chapter: '章节', document: '全文' }
 export type QuickQuestion = 'explain' | 'summarize'
 
 export interface Turn {
+  version: number
+  scope: ChatSource['action']
   prompt: string
   output: string
   error?: string
@@ -22,7 +30,15 @@ export class ChatThread {
   connection: 'unknown' | 'offline' | 'connecting' | ModelDestination = 'unknown'
   position?: { messages: number; expanded: boolean; reference: number; start: number; end: number; input: number }
 
-  constructor(readonly source: ChatSource) {}
+  version = 1
+  constructor(public source: ChatSource) {}
+
+  // A scope switch is a hard boundary. Keep answers on screen without
+  // retaining the previous document snapshot or replaying it to the service.
+  revise(source: ChatSource) {
+    if (this.turns.at(-1)?.version === this.version) this.version++
+    this.source = source
+  }
 
   matches(selection: ModelSelection) {
     const previous = this.source
@@ -37,7 +53,8 @@ export class ChatThread {
     const history: ModelMessage[] = []
     let characters = 0, trimmed = false
     for (let i = this.turns.length - 1; i >= 0; i--) {
-      const { prompt, output, error } = this.turns[i]
+      const { prompt, output, error, version } = this.turns[i]
+      if (version !== this.version) break
       if (error) continue
       if (output.length > 20000) break
       characters += prompt.length + output.length

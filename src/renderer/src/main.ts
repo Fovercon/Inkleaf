@@ -1192,8 +1192,7 @@ async function exportTo(kind: 'pdf' | 'html', target: string, file = runtime.cur
       frame = await snapshotForExport(previewScroll, preview, text, file, true)
       checkDocument()
     }
-    const name = exportName(file)
-    const html = await buildStandaloneHtml(frame.snapshot, name)
+    const html = await buildStandaloneHtml(frame.snapshot, file, kind)
     checkDocument()
     if (kind === 'html') {
       await window.mdr.writeFile(target, html)
