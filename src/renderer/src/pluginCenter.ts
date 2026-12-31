@@ -211,7 +211,7 @@ const chatExample = `<h3>用 AI 解释一句话</h3>
     <li><strong>选文和问题会发给你配置的模型服务。</strong>点击选文旁的「解释」。本窗口首次发送选文或更换服务、模型后，需确认「发送选文」。之后使用同一连接，点击「解释」会直接发送。</li>
     <li>在「AI 问询」侧栏展开「引用选文」核对原句，在下方查看模型的回复。</li>
   </ol>
-  <p class="pc-meta">如果改用「引用全文」，每次发送前都需确认，包括追问。</p>`
+  <p class="pc-meta">点击「问询」可以附上选文或继续上次对话，不会自动发送。收起后本窗口会保留对话和草稿。如果改用「引用全文」，每次发送前都需确认，包括追问。</p>`
 
 function syntaxExamples(examples: NonNullable<PluginDetails['examples']>) {
   return examples.map((x, index) => {

@@ -17,3 +17,13 @@
 .model-chat-guide .model-primary { min-height: 34px; padding-inline: 16px; }
 .model-chat-guide .model-status:not(:empty) { margin-top: 12px; }
 .model-chat-guide + .model-disclosure { text-align: center; }
+.ai-chat-panel .model-end-chat {
+  margin-right: auto;
+  color: var(--control-secondary-ink);
+  border-color: transparent;
+  padding-inline: 4px;
+}
+.ai-chat-panel .model-output-actions small {
+  color: var(--control-secondary-ink);
+  font-size: 12px;
+}

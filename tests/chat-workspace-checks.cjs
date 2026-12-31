@@ -1,6 +1,8 @@
 const assert = require('node:assert/strict')
 
-module.exports = async function checkChatWorkspace({ window, run, until, edit, select, finishChat, closeChat, check, received }) {
+module.exports = async function checkChatWorkspace({
+  window, run, until, edit, select, closeChat, endChat, enterQuestion, finishChat, check, received, file, other, citeDocument
+}) {
   const pause = ms => new Promise(resolve => setTimeout(resolve, ms))
   const resize = async width => {
     window.setContentSize(width, 708)
@@ -35,6 +37,16 @@ module.exports = async function checkChatWorkspace({ window, run, until, edit, s
     await until('!!document.querySelector(".ai-chat-panel") && document.querySelector(".ai-chat-panel").getAnimations().length===0')
     await pause(180)
   }
+  const ask = async () => {
+    const count = received.length
+    await launch()
+    assert.equal(await run(`document.querySelector('.model-composer textarea').value`), '')
+    assert.equal(received.length, count)
+    await enterQuestion('请解释选文')
+    await run(`document.querySelector('.model-composer .model-primary').click()`)
+    await finishChat()
+    assert.equal(received.length, count + 1)
+  }
   const note = '# 写在雨停以前\n\n- [ ] 补一张照片\n\n#散文 #雨天\n\n' + '这是一段沿着堤岸慢慢散步的文字。'.repeat(6).concat('\n\n').repeat(65)
   await resize(1000)
   await edit(note)
@@ -68,7 +80,7 @@ module.exports = async function checkChatWorkspace({ window, run, until, edit, s
     range.selectNodeContents(document.querySelector('#preview h1'))
     getSelection().removeAllRanges(); getSelection().addRange(range)
   })()`)
-  await launch(); await finishChat()
+  await ask()
   assert.ok((await read()).net >= 360)
   assert.ok(await run(`getSelection().toString() === '写在雨停以前' || CSS.highlights.has('inkleaf-chat-selection')`))
   await run(`document.getElementById('chat-pane-switch').click()`)
@@ -82,6 +94,8 @@ module.exports = async function checkChatWorkspace({ window, run, until, edit, s
   assert.equal(received.length, sent, 'Restoring a selection must not trigger an automatic translation')
   await run("localStorage.removeItem('inkleaf:translation:auto')")
   await run('getSelection().removeAllRanges()')
+  await launch(); await endChat(); await pause(300)
+  assert.equal(received.length, sent)
   check('a preview question retains its excerpt through temporary pane switching and closing')
 
   await run(`(() => {
@@ -105,7 +119,7 @@ module.exports = async function checkChatWorkspace({ window, run, until, edit, s
   const before = await read(), selection = await run('__features.editor.sourceSelection()')
   const start = await textPosition()
   assert.ok(before.editorTop > 0 && before.previewTop > 0, JSON.stringify(before))
-  await launch(); await finishChat()
+  await ask()
   const active = await read()
   assert.ok(active.editor >= 420 && active.preview === 0 && active.fits, JSON.stringify(active))
   await closeChat(); await pause(350)
@@ -121,4 +135,28 @@ module.exports = async function checkChatWorkspace({ window, run, until, edit, s
   assert.equal(await run('__features.editor.getContent()'), note + '尚未保存')
   assert.deepEqual(await layout(), settings)
   check('an editor question keeps its source pane, editor range, unsaved changes and both scroll offsets')
+
+  // Each width wraps the same text differently. The tab must store its
+  // normal-layout offset, even if we leave it while the chat is visible.
+  await launch(); await endChat()
+  await select(0, 0)
+  await edit('# 从北岸回家的路。\n\n' + '堤岸旁的一行小字，和远去的船一起消失在视野里。'.repeat(3).concat('\n\n').repeat(100))
+  await pause(350)
+  await run(`document.getElementById('preview-scroll').scrollTop = 2150`)
+  await pause(250)
+  const normal = (await read()).previewTop, count = received.length
+  await launch(); await citeDocument(); await enterQuestion('读到这里，先记下问题')
+  const withChat = (await read()).previewTop
+  assert.ok(Math.abs(normal - withChat) > 100, JSON.stringify({normal, withChat}))
+  for (const path of [other, file]) {
+    await run(`__features.openFile(${JSON.stringify(path)}, {newTab:true})`)
+    await pause(250)
+    assert.equal(await run('__features.runtime.currentFile'), path)
+  }
+  assert.ok(Math.abs((await read()).previewTop - normal) <= 2)
+  await launch()
+  assert.ok(Math.abs((await read()).previewTop - withChat) <= 2)
+  assert.equal(await run("document.querySelector('.model-composer textarea').value"), '读到这里，先记下问题')
+  assert.equal(received.length, count)
+  check('switching tabs from a rewrapped chat restores both the original and the chat reading positions')
 }

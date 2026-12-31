@@ -115,6 +115,7 @@ function registerBuiltinPanels() {
 }
 
 let modelDocument: string | null | undefined
+let foldChat: (() => void) | undefined
 let preferredRail: PanelSlot | undefined
 
 function keepReadingPosition(change: () => void) {
@@ -551,6 +552,12 @@ async function captureCurrentDocument(): Promise<void> {
   }
   const path = editor.currentPath
   if (!path) return
+  tabs.capturePath(path, editor.exportState(), rememberPreviewTop(path), editor.isDirty())
+  const session = tabs.get(tabs.indexOf(path))
+  if (session && !editor.isDirty()) session.diskContent = editor.getContent()
+}
+
+function rememberPreviewTop(path: string) {
   // Navigation can cancel the pending scroll save, even before the first
   // scroll event. A hidden preview has no trustworthy scroll position.
   const positions = getState().scrollByPath
@@ -560,9 +567,19 @@ async function captureCurrentDocument(): Promise<void> {
     positions[path] = top
     saveState()
   }
-  tabs.capturePath(path, editor.exportState(), top, editor.isDirty())
-  const session = tabs.get(tabs.indexOf(path))
-  if (session && !editor.isDirty()) session.diskContent = editor.getContent()
+  return top
+}
+
+// A tab reopens at the ordinary reading width. Fold while the outgoing
+// preview can still map the visible text back to that layout.
+function leaveChatWorkspace() {
+  if (!chatPane) return
+  foldChat?.()
+  const path = editor.currentPath
+  if (!path) return
+  const top = rememberPreviewTop(path)
+  const tab = tabs.get(tabs.indexOf(path))
+  if (tab) tab.scrollY = top
 }
 
 async function saveCachedTab(tab: DocSession): Promise<void> {
@@ -637,7 +654,7 @@ async function closeTabUi(i: number): Promise<void> {
       if (savedIndex < 0) return // A removed original was recovered to a separate copy.
       closing.dirty = false
       const next = tabs.close(savedIndex)
-      if (locksEditor) editor.clear()
+      if (locksEditor) { leaveChatWorkspace(); editor.clear() }
       if (!next) closeFileUi()
       else if (session.showHome !== true) await openFileNow(next.path)
     } catch (error) { showDocumentError('保存失败，标签页仍保持打开', error) }
@@ -660,6 +677,7 @@ async function goHomeUi(): Promise<void> {
 
 /** 清空文档区 UI（所有标签已关或书库关闭时） */
 function closeFileUi(keepTabs = false) {
+  leaveChatWorkspace()
   cancelPendingPreview()
   if (scrollSaveTimer) { clearTimeout(scrollSaveTimer); scrollSaveTimer = null }
   if (!keepTabs && tabs.count) {
@@ -750,6 +768,7 @@ async function openFileNow(path: string, opts?: OpenDocumentOptions): Promise<bo
     await captureCurrentDocument()
     const restored = !!existing?.editorJSON && (existing.dirty || !existing.stale && text === diskContent)
     const sess = tabs.activate(path, { newTab: opts?.newTab || session.showHome === true })
+    leaveChatWorkspace()
     cancelPendingPreview()
     if (scrollSaveTimer) { clearTimeout(scrollSaveTimer); scrollSaveTimer = null }
     runtime.currentFile = path
@@ -1662,7 +1681,7 @@ async function boot() {
   })
   // 内置插件立即激活；外部插件通过沙箱声明注册。
   registerCalloutPlugin()
-  registerModelPlugin(documentTools, () => {
+  foldChat = registerModelPlugin(documentTools, () => {
     const view = editor.view
     if (view && !view.state.selection.main.empty) view.dispatch({ selection: { anchor: view.state.selection.main.head } })
   })
