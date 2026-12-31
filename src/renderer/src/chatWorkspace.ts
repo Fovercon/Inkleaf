@@ -1,3 +1,5 @@
+import { lineAtEdge } from './syncScroll'
+import type { ChatSource } from './chatThread'
 import type { EditorPane } from './editor'
 
 export type SourcePane = 'editor' | 'preview'
@@ -22,7 +24,28 @@ export function setupChatWorkspace(source: EditorPane, reflow: () => void) {
   }
 }
 
-export function openChatWorkspace(path: string, origin?: SourcePane) {
+export function chatDocumentLength() {
+  return editor.sourceLength
+}
+
+export function visibleChatPane(): SourcePane {
+  if (!editor.view?.dom.offsetWidth) return 'preview'
+  if (!document.getElementById('preview-scroll')!.offsetWidth) return 'editor'
+  return chatPane ?? 'preview'
+}
+
+export function chatChapterLine(pane: SourcePane) {
+  const state = editor.view?.state
+  if (pane === 'editor' && state) return state.doc.lineAt(state.selection.main.head).number
+  const preview = document.getElementById('preview-scroll')!
+  const line = lineAtEdge(preview)
+  // At scrollTop zero the first heading can sit below the preview padding,
+  // particularly when the file starts with hidden YAML properties.
+  return line > 1 ? line : Number(preview.querySelector<HTMLElement>('[data-source-line]')?.dataset.sourceLine) || 1
+}
+
+export function openChatWorkspace(source: ChatSource) {
+  const { path, pane: origin } = source
   const preview = document.getElementById('preview')!
   const scroll = document.getElementById('preview-scroll')!
   const view = editor.view
@@ -33,13 +56,20 @@ export function openChatWorkspace(path: string, origin?: SourcePane) {
   const editorScroll = view?.dom.offsetWidth ? captureEditorScroll(view) : undefined
   const doc = view?.state.doc, width = innerWidth
   const selection = window.getSelection()
-  const excerpt = origin === 'preview' && selection?.rangeCount && !selection.isCollapsed &&
-    preview.contains(selection.anchorNode) && preview.contains(selection.focusNode)
-    ? selection.getRangeAt(0).cloneRange() : undefined
-  const backwards = excerpt && selection?.anchorNode === excerpt.endContainer && selection.anchorOffset === excerpt.endOffset
-  // A focused textarea replaces the native selection. Keep its source
-  // visible without inserting highlights into the Markdown or its export.
-  if (excerpt) CSS.highlights.set('inkleaf-chat-selection', new Highlight(excerpt))
+  // The textarea replaces the native selection. Only the active preview
+  // excerpt may retain a highlight or restore a selection on fold.
+  let excerpt: Range | undefined, backwards = false
+  const highlight = (next: ChatSource) => {
+    CSS.highlights.delete('inkleaf-chat-selection')
+    excerpt = undefined
+    if (next.action !== 'selection' || next.pane !== 'preview' || !selection?.rangeCount ||
+        selection.isCollapsed || !preview.contains(selection.anchorNode) || !preview.contains(selection.focusNode) ||
+        selection.toString().trim() !== next.text) return
+    excerpt = selection.getRangeAt(0).cloneRange()
+    backwards = selection.anchorNode === excerpt.endContainer && selection.anchorOffset === excerpt.endOffset
+    CSS.highlights.set('inkleaf-chat-selection', new Highlight(excerpt))
+  }
+  highlight(source)
   let moved = false
   const controller = new AbortController()
   const body = document.getElementById('doc-body')!
@@ -52,7 +82,7 @@ export function openChatWorkspace(path: string, origin?: SourcePane) {
     body.addEventListener(type, interact, { signal: controller.signal, passive: true })
   }
   changeLayout(primary)
-  return (restore: boolean) => {
+  const close = (restore: boolean) => {
     controller.abort()
     CSS.highlights.delete('inkleaf-chat-selection')
     changeLayout()
@@ -68,6 +98,7 @@ export function openChatWorkspace(path: string, origin?: SourcePane) {
       if (selection.rangeCount) restored.add(selection.getRangeAt(0))
     }
   }
+  return { highlight, close }
 }
 
 function captureEditorScroll(view: NonNullable<EditorPane['view']>) {

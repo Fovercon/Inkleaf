@@ -1,6 +1,7 @@
 import { element, toolDialog } from './toolDialog'
 import { currentAppearance, isDark } from './theme'
 import { clonePreviewForExport } from './codeBlockTools'
+import { exportName } from './util'
 
 const EXPORT_CSS_EXTRA = `
   html, body { display: block; height: auto; overflow: visible; margin: 0; padding: 0; }
@@ -45,14 +46,34 @@ async function toDataUrl(url: string): Promise<string | null> {
   }
 }
 
-export async function buildStandaloneHtml(previewEl: HTMLElement, title: string): Promise<string> {
+// Chromium resolves relative links against the temporary print file. Use the
+// source path only for comparison, never as a replacement link or <base>.
+function preparePdfLinks(clone: HTMLElement, file: string) {
+  const source = new URL('file:///')
+  source.pathname = file.replaceAll('\\', '/').replaceAll('%', '%25')
+  for (const link of clone.querySelectorAll('a[href], area[href], a[xlink\\:href]')) {
+    const href = link.getAttribute('href') ?? link.getAttribute('xlink:href') ?? ''
+    const target = URL.parse(href, source)
+    if (target && /^(https?|ftps?|mailto|tel|sms):$/.test(target.protocol)) continue
+    if (target?.hash && target.protocol === source.protocol && target.host === source.host && target.pathname === source.pathname) {
+      link.removeAttribute('xlink:href')
+      link.setAttribute('href', target.hash)
+    } else {
+      link.replaceWith(...link.childNodes)
+    }
+  }
+}
+
+export async function buildStandaloneHtml(previewEl: HTMLElement, file: string, kind: 'html' | 'pdf' = 'html'): Promise<string> {
   const { theme, style, texture, accent } = currentAppearance()
+  const title = exportName(file)
   const clone = clonePreviewForExport(previewEl)
   // Workspace links and image diagnostics contain resolved filesystem paths.
   // Keep only their display text on the copy shared by HTML and PDF.
   for (const link of clone.querySelectorAll('a[data-wikilink]')) {
     link.replaceWith(...link.childNodes)
   }
+  if (kind === 'pdf') preparePdfLinks(clone, file)
   for (const error of clone.querySelectorAll('.image-error[data-image-error]')) {
     error.replaceWith(error.querySelector('.image-error-alt')?.textContent || '图片加载失败')
   }

@@ -78,7 +78,8 @@ app.whenReady().then(async () => {
   await fs.writeFile(path.join(app.getPath('userData'), 'session.json'), JSON.stringify({ libraryRoot: root, lastFile: file }))
   registerIpc(); registerServiceIpc()
   const documentPrompts = [], selectionPrompts = []
-  let permitEnd = true
+  let permitEnd = true, permitReset = true
+  const chapterPrompts = [], resetPrompts = []
   let approveDocument = false, approveSelection = false
   ipcMain.removeHandler('dialog:confirm')
   ipcMain.handle('dialog:confirm', (_event, options) => {
@@ -90,6 +91,8 @@ app.whenReady().then(async () => {
       assert.match(options.message, /引用.*对话.*草稿/)
       return permitEnd
     }
+    if (options.okLabel === '新对话') { resetPrompts.push(options); return permitReset }
+    if (options.okLabel === '发送章节') { chapterPrompts.push(options); return true }
     if (options.okLabel !== '发送全文') return true
     documentPrompts.push(options)
     return typeof approveDocument === 'function' ? approveDocument() : approveDocument
@@ -122,18 +125,20 @@ app.whenReady().then(async () => {
       return reads
     })()`)
     assert.equal(reads, 0, 'Opening the empty guide must not read the document')
-    assert.ok(await run(`document.activeElement.matches('#ai-chat-panel') && !!document.querySelector('.model-chat-guide') &&
+    assert.ok(await run(`document.activeElement.matches('.model-composer textarea') && !!document.querySelector('.model-chat-guide:not([hidden])') &&
       document.querySelector('#btn-ai-reader').getAttribute('aria-expanded') === 'true' &&
-      !document.querySelector('.ai-chat-panel :is(textarea, .model-source, .model-message), .selection-actions')`))
+      document.querySelector('.model-scope [aria-pressed=true]').textContent === '不引用' &&
+      !document.querySelector('.ai-chat-panel .model-message, .selection-actions') &&
+      !document.querySelector('.model-source blockquote').textContent`))
     assert.ok(await run(`['.model-chat-guide h2', '.ai-chat-panel .model-surface-header > strong'].every(selector =>
       getComputedStyle(document.querySelector(selector)).fontFamily === getComputedStyle(document.querySelector('#settings-heading')).fontFamily)`))
-    await until(`document.querySelector('.model-chat-guide .model-primary:enabled')`)
+    await until(`!document.querySelector('.model-connection').textContent.includes('正在读取')`)
   }
   await askWithoutSelection()
   assert.match(await run(`document.querySelector('.ai-chat-panel .model-connection').textContent`), /尚未配置/)
-  assert.equal(await run(`document.querySelector('.model-chat-guide .model-primary')?.textContent`), '连接模型')
+  assert.equal(await run(`document.querySelector('.model-composer .model-primary')?.textContent`), '连接模型')
   await run(`(() => {
-    const button = document.querySelector('.model-chat-guide .model-primary')
+    const button = document.querySelector('.model-composer .model-primary')
     button.focus(); button.click()
   })()`)
   await until(`!!document.querySelector('dialog.model-settings[open]')`)
@@ -452,7 +457,7 @@ app.whenReady().then(async () => {
   await until(`document.querySelector('.ai-chat-panel .model-status')?.textContent.includes('模型已更换，未发送')`)
   assert.equal(requests, beforeSelectionSwitch)
   assert.equal(selectionPrompts.length, 5)
-  assert.match(selectionPrompts.at(-1).message, /本次对话/)
+  assert.match(selectionPrompts.at(-1).message, /本版 1 轮问答（[0-9]+ 个字符）/)
   assert.equal(await run(`document.querySelector('.model-composer textarea').value`), '再说一次')
   approveSelection = true
   await surfaceClick('.ai-chat-panel', '发送'); await finishChat()
@@ -508,9 +513,14 @@ app.whenReady().then(async () => {
   for (const [text, message] of [['  \n', /为空/], ['文'.repeat(20001), /超过 20000/]]) {
     await edit(text)
     await askWithoutSelection()
-    await citeDocument()
-    assert.match(await run(`document.querySelector('.model-chat-guide .model-status').textContent`), message)
-    assert.equal(await run(`!!document.querySelector('.model-source, .model-composer')`), false)
+    if (text.length > 20000) {
+      assert.match(await run(`document.querySelector('.model-scope-note').textContent`), message)
+      assert.ok(await run(`document.querySelector('.model-scope button:last-child').disabled`))
+    } else {
+      await citeDocument()
+      assert.match(await run(`document.querySelector('.ai-chat-panel .model-status').textContent`), message)
+    }
+    assert.ok(await run(`!document.querySelector('.model-source blockquote').textContent && !!document.querySelector('.model-composer textarea:enabled')`))
     await closeChat()
   }
   const markdown = '---\ntitle: 全文问询\n---\n# Reader\n**Current** text.\n<!-- comment -->\n'
@@ -717,7 +727,7 @@ app.whenReady().then(async () => {
   check('a fresh preview selection and its toolbar survive the pending edit timer')
   await surfaceClick('.selection-actions','解释'); await finishChat()
   assert.equal(received.length, noSelectionCount + 1)
-  assert.equal(await run(`!!document.querySelector('.model-chat-guide')`), false)
+  assert.equal(await run(`!!document.querySelector('.model-chat-guide:not([hidden])')`), false)
   assert.match(received.at(-1).body.messages[1].content,/A bold idea for selection/)
   assert.doesNotMatch(JSON.stringify(received.at(-1).body), /# Reader/)
   assert.equal(await run(`[...document.querySelectorAll('.ai-chat-panel button')].find(b=>b.textContent==='插入本段后').disabled`),true)
@@ -1009,6 +1019,11 @@ app.whenReady().then(async () => {
   await endChat()
   check('reading bar only uses an editor selection while the editor has focus')
   approveDocument = true
+  await require('./chat-scope-checks.cjs')({
+    run, until, check, edit, select, askWithoutSelection, surfaceClick, enterQuestion, finishChat, closeChat, endChat,
+    received, documentPrompts, chapterPrompts, resetPrompts,
+    approveReset(value) { permitReset = value }, approveDocument(value) { approveDocument = value },
+  })
   await require('./chat-continuity-checks.cjs')({
     run, until, edit, select, file, other, askWithoutSelection, surfaceClick, enterQuestion, finishChat, closeChat, endChat,
     check, received, documentPrompts, selectionPrompts, setMode(value) { mode = value }, approveEnd(value) { permitEnd = value }, save, cfg

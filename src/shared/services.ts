@@ -2,6 +2,7 @@
 export type ModelAction = 'explain' | 'translate' | 'summarize' | 'chat'
 export interface ModelMessage { role: 'user' | 'assistant'; content: string }
 export type DiagramProvider = 'plantuml' | 'kroki'
+export const REFERENCE_LIMIT = 20000
 export const MAX_OUTPUT_TOKENS = 131072
 export function validateOutputLimit(value?: number): number | undefined {
   if (value !== undefined && (!Number.isInteger(value) || value < 1 || value > MAX_OUTPUT_TOKENS)) {
@@ -40,6 +41,7 @@ export type ConfirmedModel = Pick<ServiceSettings, 'provider' | 'endpoint' | 'mo
 export function sameModelDestination(a: ModelDestination, b: ModelDestination): boolean {
   return a.provider === b.provider && a.endpoint === b.endpoint
 }
+/** Only an explicit empty string in chat mode omits the reference message. */
 export interface ModelRequest { id: string; action: ModelAction; text: string; language?: string; question?: string; history?: ModelMessage[] }
 export interface BoundModelRequest extends ModelRequest {
   destination: ModelDestination

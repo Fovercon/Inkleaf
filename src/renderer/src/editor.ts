@@ -398,6 +398,12 @@ export class EditorPane {
     v.dispatch({ effects: EditorView.scrollIntoView(pos, { y: 'center' }) })
   }
 
+  // Count line endings without materializing a Markdown snapshot.
+  get sourceLength() {
+    const doc = this.view?.state.doc
+    return doc ? doc.length + (this.lineEnding === '\r\n' ? doc.lines - 1 : 0) : 0
+  }
+
   getContent(): string {
     return this.view?.state.doc.toString().replace(/\n/g, this.lineEnding) ?? ''
   }

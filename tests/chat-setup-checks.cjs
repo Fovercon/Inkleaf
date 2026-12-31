@@ -37,9 +37,11 @@ module.exports = async ({ run, until, check, click, close, askWithoutSelection, 
   }
 
   await askWithoutSelection()
+  await write('直接提问草稿')
   await connect()
-  assert.equal(await run(primary + '.textContent'), '引用全文')
-  assert.equal(await run('!!document.querySelector(".model-composer, .model-source")'), false)
+  assert.equal(await run(primary + '.textContent'), '发送')
+  assert.equal(await run(field + '.value'), '直接提问草稿')
+  assert.equal(await run(source + '.textContent'), '')
   offline()
   await clear()
   check('first setup updates an open guide without reading a quote or starting a conversation')
@@ -65,8 +67,8 @@ module.exports = async ({ run, until, check, click, close, askWithoutSelection, 
   check('offline preview selection and draft survive cancelled settings and first configuration; only explicit send prompts for consent')
 
   await askWithoutSelection()
-  const preview = 'document.querySelector(".model-chat-guide button:not(.model-primary)")'
-  assert.ok(await run(preview + '.offsetWidth > 0 && ' + preview + '.textContent==="先看发送范围"'))
+  const preview = 'document.querySelector(".model-scope button:last-child")'
+  assert.ok(await run(preview + '.offsetWidth > 0 && ' + preview + '.textContent==="引用全文"'))
   await run(preview + '.click()')
   await until('!!document.querySelector(".model-source[open] blockquote")')
   const original = await run('__features.editor.getContent()')

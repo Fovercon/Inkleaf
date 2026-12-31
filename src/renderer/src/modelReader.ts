@@ -1,10 +1,11 @@
 import { registerBundledPlugin, onPluginStateChange, pluginSnapshot, inheritPluginOptOut } from './pluginRuntime'
 import { element } from './toolDialog'
-import { captureModelSelection, placeSelectionSurface, type ModelSelection } from './modelSelection'
+import { liveModelSelection } from './chatReference'
+import { placeSelectionSurface, type ModelSelection } from './modelSelection'
 import { surfaceButton as button } from './modelSurface'
 import { translationPopover } from './translation'
-import { modelChatGuide, modelChatPanel, SelectionConsent } from './modelChat'
-import { ChatThread, type ChatSource, type QuickQuestion } from './chatThread'
+import { modelChatPanel, SelectionConsent } from './modelChat'
+import { ChatThread, type QuickQuestion } from './chatThread'
 import { onPreviewRendered } from './preview'
 import type { DocumentToolsContext } from './documentTools'
 import type { createModelSession } from './modelClient'
@@ -41,7 +42,7 @@ export function registerModelPlugin(ctx: DocumentToolsContext, clearEditorSelect
     toolbar = undefined
     clearTimeout(hintTimer)
   }
-  const chosen = () => last?.path === ctx.path() && last.expected === ctx.content() ? last : captureModelSelection(ctx)
+  const chosen = () => last?.path === ctx.path() && last.expected === ctx.content() ? last : liveModelSelection(ctx)
   const hint = () => {
     clearToolbar()
     const node = element('div', '请先在阅读视图或编辑器中选中文字。', 'selection-actions')
@@ -67,14 +68,13 @@ export function registerModelPlugin(ctx: DocumentToolsContext, clearEditorSelect
     clearToolbar(); popup?.close(); chat?.close()
     threads.delete(path)
     threads.set(path, thread)
-    // Match the workspace's limit of twelve tabs.
-    if (threads.size > 12) threads.delete(threads.keys().next().value!)
     chat = modelChatPanel(ctx, thread, ended => {
-      if (ended) threads.delete(path)
+      // Opening and closing a blank composer must not evict a saved draft.
+      if (ended || (thread.source.action === 'none' && !thread.turns.length && !thread.draft)) threads.delete(path)
+      if (threads.size > 12) threads.delete(threads.keys().next().value!)
       chat = undefined
     }, sessions.get(CHAT)!(), consent, quick)
   }
-  const citeDocument = (source: ChatSource) => openChat(new ChatThread(source))
   const showChat = async (source: ModelSelection | undefined, quick?: QuickQuestion) => {
     if (!enabled(CHAT) || replacing) return
     if (!source) { hint(); return }
@@ -132,14 +132,14 @@ export function registerModelPlugin(ctx: DocumentToolsContext, clearEditorSelect
     // CodeMirror retains ranges after focus moves into the reading pane.
     // A background editor range must never replace a cleared preview selection.
     const editorFocused = !!document.activeElement?.closest('#editor-host')
-    const source = captureModelSelection(ctx, false, editorFocused)
+    const source = liveModelSelection(ctx, false, editorFocused)
     last = undefined; lastAuto = undefined
     clearToolbar(); popup?.close()
     const thread = threads.get(path)
     if (source) void showChat(source)
     else if (chat) chat.focus()
     else if (thread) openChat(thread)
-    else chat = modelChatGuide(ctx, path, citeDocument, () => { chat = undefined })
+    else openChat(new ChatThread({ action: 'none', text: '', path }))
   })
   window.mdr.onModelDestinationChanged?.(onlyModel => {
     consent.clear()
@@ -162,7 +162,7 @@ export function registerModelPlugin(ctx: DocumentToolsContext, clearEditorSelect
   })
   const readSelection = (editorOnly = false) => {
     if (document.querySelector('dialog[open], #reading-settings:popover-open')) return
-    const source = captureModelSelection(ctx, editorOnly, editorOnly)
+    const source = liveModelSelection(ctx, editorOnly, editorOnly)
     if (source) {
       if (enabled(TRANSLATE) && automaticTranslation() && !chat && !dragging) {
         const same = lastAuto?.path === source.path && lastAuto.expected === source.expected && lastAuto.text === source.text && lastAuto.from === source.from
@@ -198,6 +198,7 @@ export function registerModelPlugin(ctx: DocumentToolsContext, clearEditorSelect
     if (last && (last.path !== ctx.path() || last.expected !== ctx.content())) { last = undefined; clearToolbar() }
     if (popup && popup.path !== ctx.path()) popup.close()
     if (chat && chat.path !== ctx.path()) chat.close()
+    else chat?.refreshDocument()
     if (library !== ctx.root()) {
       library = ctx.root()
       chat?.close()
@@ -223,8 +224,8 @@ export function registerModelPlugin(ctx: DocumentToolsContext, clearEditorSelect
   for (const translation of [true, false]) {
     const id = translation ? TRANSLATE : CHAT
     registerBundledPlugin(id, { id, name: translation ? '划词翻译' : 'AI 问询', version: translation ? '1.1.0' : '1.2.0', author: 'Inkleaf', category: '阅读',
-      description: translation ? '选中文字，就近打开翻译浮窗；支持多语言、复制和安全替换。' : '解释和总结选文，或围绕全文连续提问。支持 Markdown、公式和按需加载图片。',
-      usage: translation ? '在阅读视图或编辑器选中文字，点击「翻译」。使用应用级「模型连接」，可在划词翻译设置中开启选中即译。' : '点击「问询」打开或继续对话，不会自动发送。选中后可点击「解释」或「总结」。首次发送选文或更换服务、模型后会请你确认。引用全文时，每次发送前都会确认。',
+      description: translation ? '选中文字，就近打开翻译浮窗；支持多语言、复制和安全替换。' : '直接提问，或引用选文、章节和全文。支持 Markdown、公式和按需加载图片。',
+      usage: translation ? '在阅读视图或编辑器选中文字，点击「翻译」。使用应用级「模型连接」，可在划词翻译设置中开启选中即译。' : '点击「问询」打开或继续对话，不会自动发送。选中后可点击「解释」或「总结」。首次发送选文或更换服务、模型后会请你确认。不引用时可直接提问。引用章节或全文时，每次发送前都会确认。',
       permissions: ['commands', 'model'], contributes: { commands: translation ? [{ id: `${id}.translate`, title: '翻译选中文字' }, { id: `${id}.settings`, title: '划词翻译设置…' }] : [{ id: `${id}.explain`, title: '解释选中文字' }, { id: `${id}.summarize`, title: '总结选中文字' }] },
       changelog: [
         ...(translation ? [] : [{ version: '1.2.0', notes: '可主动引用全文，预览原文并确认发送后提问。' }]),

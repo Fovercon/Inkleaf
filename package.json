@@ -21,7 +21,7 @@
     "test:updates": "node scripts/test-updater.mjs",
     "test:platform": "node scripts/test-platform.mjs",
     "test:platform-ui": "node scripts/test-platform-ui.mjs",
-    "test:regressions": "node scripts/test-unit.mjs tests/index-service.test.ts tests/ipc-library-race.test.ts tests/local-assets.test.ts tests/local-images.test.ts tests/doc-session.test.ts tests/plugins-security.test.ts tests/plugins-path.test.ts tests/preview-security.test.ts tests/document-history.test.ts tests/markdown-tools.test.ts tests/knowledge-service.test.ts tests/plugin-catalog.test.ts tests/update-check.test.ts tests/services.test.ts tests/model-insertion.test.ts && node tests/services-store.test.mjs",
+    "test:regressions": "node scripts/test-unit.mjs tests/index-service.test.ts tests/ipc-library-race.test.ts tests/local-assets.test.ts tests/local-images.test.ts tests/doc-session.test.ts tests/plugins-security.test.ts tests/plugins-path.test.ts tests/preview-security.test.ts tests/document-history.test.ts tests/markdown-tools.test.ts tests/knowledge-service.test.ts tests/plugin-catalog.test.ts tests/update-check.test.ts tests/services.test.ts tests/model-insertion.test.ts tests/chat-chapter.test.ts tests/chat-context.test.ts && node tests/services-store.test.mjs",
     "test:doc-session-ui": "node tests/doc-session-renderer.mjs && npm run test:quit-ui",
     "test:quit-ui": "node esbuild.mjs && node tests/quit-lifecycle.mjs",
     "test:plugin-dom-ui": "node tests/plugin-dom-renderer.mjs",

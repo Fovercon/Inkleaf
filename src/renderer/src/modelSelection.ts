@@ -1,8 +1,5 @@
-import MarkdownIt from 'markdown-it'
-import katexPlugin from '@vscode/markdown-it-katex'
-import footnotePlugin from 'markdown-it-footnote'
-import deflistPlugin from 'markdown-it-deflist'
-import { frontmatter, newline } from '../../shared/markdown-tools'
+import { newline } from '../../shared/markdown-tools'
+import { blocks, documentBlocks } from './chatBlocks'
 import type { DocumentToolsContext } from './documentTools'
 import type { SourcePane } from './chatWorkspace'
 
@@ -40,10 +37,6 @@ export function placeSelectionSurface(node: HTMLElement, rect: ModelSelection['r
   node.style.top = `${Math.max(margin, Math.min(below + box.height <= window.innerHeight - margin ? below : rect.top - box.height - 8, window.innerHeight - box.height - margin))}px`
 }
 
-// Use preview block rules without rendering inline content or running document plugins.
-const blocks = new MarkdownIt({ html: true }).use(katexPlugin as never).use(footnotePlugin as never).use(deflistPlugin as never)
-blocks.core.ruler.enableOnly(['normalize', 'block'])
-
 function paragraphEnd(selected: ModelSelection): number | undefined {
   const { expected, from, to, text } = selected
   if (!selected.applicable || !Number.isInteger(from) || !Number.isInteger(to) || from < 0 || to > expected.length) return
@@ -51,11 +44,10 @@ function paragraphEnd(selected: ModelSelection): number | undefined {
   // Selecting a whole paragraph may include its line ending.
   const selectionEnd = from + text.trimEnd().length
   try {
-    const fm = frontmatter(expected)
-    if (from < fm.end || /\r(?!\n)/.test(expected)) return
-    const starts = [fm.end]
-    for (let i = fm.end; i < expected.length; i++) if (expected[i] === '\n') starts.push(i + 1)
-    for (const token of blocks.parse(fm.body.replace(/^\uFEFF/, ''), {})) {
+    if (/\r(?!\n)/.test(expected)) return
+    const { tokens, starts, headerLines } = documentBlocks(expected)
+    if (from < starts[0]) return
+    for (const token of tokens) {
       if (token.type !== 'paragraph_open' || token.level !== 0 || !token.map) continue
       const [first, after] = token.map
       const start = starts[first], next = starts[after]
@@ -65,7 +57,7 @@ function paragraphEnd(selected: ModelSelection): number | undefined {
       if (expected.slice(start, end).trim() === '[TOC]') return
       // A rendered phrase may occur literally in a different paragraph of the source.
       if (selected.pane === 'preview') {
-        if (selected.previewLine !== expected.slice(0, start).split('\n').length) return
+        if (selected.previewLine !== headerLines + first + 1) return
         if (expected.indexOf(text) !== from || expected.indexOf(text, from + 1) >= 0) return
       }
       return end

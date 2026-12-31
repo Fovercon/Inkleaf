@@ -74,6 +74,31 @@ module.exports = async function checkExports({ run, until, click, edit, save, cf
       assert.equal(await run('__features.editor.getContent()'), markdown)
     }
     check('HTML and print preserve aliases, alt text, authored paths and external links without library diagnostics')
+    const routes = '[**步行路线**](步行路线.md) [资料内同名文稿](资料/步行路线.md)'
+    const self = '[当前文稿](./Note.md#route) [其他文稿](资料/Note.md#route) [网络路径](//server/share)'
+    for (const [id, body, hrefs, printedLinks] of [
+      ['relative', routes, ['步行路线.md', '资料/步行路线.md'], [external, '#route']],
+      ['self', self, ['./Note.md#route', '资料/Note.md#route', '//server/share'], ['#route', external, '#route']],
+    ]) {
+      const markdown = '# Route\n\n' + body + ' [网页](' + external + ') [文内跳转](#route)'
+      await edit(markdown)
+      await until('document.querySelector("#preview h1#route")')
+      const htmlPath = target(id + '.html'), pdfPath = target(id + '.pdf')
+      await exportFile('html', htmlPath)
+      const html = await fs.readFile(htmlPath, 'utf8')
+      const standalone = await run(`(${inspectPreview})(new DOMParser().parseFromString(${JSON.stringify(html)}, 'text/html'))`)
+      assert.deepEqual(standalone.links.map(decodeURIComponent), [...hrefs, external, '#route'])
+      const printed = await inspectPdf(pdfPath, inspectPreview)
+      assert.equal(printed.text, standalone.text)
+      assert.deepEqual(printed.links, printedLinks)
+      const pdf = (await fs.readFile(pdfPath)).toString('latin1')
+      assert.ok(!html.includes(path.dirname(file)) && !pdf.includes(path.dirname(file)))
+      assert.doesNotMatch(pdf, /file:\/\//i)
+      assert.ok(pdf.includes(external))
+      assert.match(pdf, /\/Dest\s*\/route\b/)
+      assert.deepEqual(await run(`(${inspectPreview})(document)`), standalone)
+    }
+    check('PDF drops local link targets, maps same-document references and keeps web links, anchors and labels without changing HTML')
     const snippet = '  const msg = "<中文 & text>";  \n\tconsole.log(msg)\n\n'
     const sample = '~~~js extra\n' + snippet + '~~~\n\n'
     const inspectCode = doc => ({
