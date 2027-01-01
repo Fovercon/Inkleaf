@@ -1,4 +1,5 @@
-import type { ModelDestination, ModelMessage } from '../../shared/services'
+import type { ModelDestination, ModelMessage, TokenUsage } from '../../shared/services'
+import type { UsagePlan } from './tokenUsage'
 import type { SourcePane } from './chatWorkspace'
 import type { ModelSelection } from './modelSelection'
 
@@ -14,6 +15,10 @@ export type QuickQuestion = 'explain' | 'summarize'
 export interface Turn {
   version: number
   scope: ChatSource['action']
+  model: string
+  usage?: TokenUsage
+  usageExpanded?: boolean
+  finished?: boolean
   prompt: string
   output: string
   error?: string
@@ -23,6 +28,8 @@ export interface Turn {
 /** Plain window-local data only. No DOM, subscriptions, grants or pending requests. */
 export class ChatThread {
   readonly turns: Turn[] = []
+  // A session belongs to one provider and endpoint. Changing either discards it.
+  readonly plans = new Map<string, UsagePlan>()
   draft = ''
   status = ''
   // Only confirmed offline drafts can survive their first service change.

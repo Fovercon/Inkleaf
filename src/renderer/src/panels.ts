@@ -65,7 +65,7 @@ export function fitWorkspace(width: number, split: boolean, left: number, right:
 /** One gesture owns the divider until it commits or is cancelled. */
 export function attachResizer(
   handle: HTMLElement, target: HTMLElement, { min, max, slot }: Pick<PanelDef, 'min' | 'max' | 'slot'>,
-  { preview, commit }: { preview: (width?: number) => void; commit: (width: number) => void },
+  { preview, commit, signal }: { preview: (width?: number) => void; commit: (width: number) => void; signal?: AbortSignal },
 ) {
   const direction = slot === 'left' ? 1 : -1
   // Split view can lower the upper bound to reserve room for the preview.
@@ -78,14 +78,16 @@ export function attachResizer(
     handle.setAttribute('aria-valuetext', target.offsetWidth + ' 像素')
   })
   observer.observe(target)
+  signal?.addEventListener('abort', () => observer.disconnect(), { once: true })
 
   handle.addEventListener('keydown', e => {
     if (e.altKey || e.ctrlKey || e.metaKey || handle.classList.contains('active')) return
     if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
     e.preventDefault()
     const step = (e.shiftKey ? 32 : 8) * (e.key === 'ArrowRight' ? 1 : -1)
-    commit(clamp(target.offsetWidth + direction * step))
-  })
+    const width = clamp(target.offsetWidth + direction * step)
+    if (width !== target.offsetWidth) commit(width)
+  }, { signal })
   handle.addEventListener('pointerdown', e => {
     if (e.button !== 0 || !e.isPrimary || handle.classList.contains('active')) return
     e.preventDefault()
@@ -103,7 +105,7 @@ export function attachResizer(
       if (handle.hasPointerCapture(e.pointerId)) handle.releasePointerCapture(e.pointerId)
       // A cancelled drag or a simple click never persists a responsive width.
       if (final !== undefined && final !== width) commit(final)
-      else if (displayed !== width) preview()
+      else if (displayed !== width && !signal?.aborted) preview()
     }
     handle.addEventListener('pointermove', ev => {
       if (ev.pointerId !== e.pointerId) return
@@ -121,6 +123,7 @@ export function attachResizer(
     const cancel = (ev: PointerEvent) => { if (ev.pointerId === e.pointerId) finish() }
     handle.addEventListener('pointercancel', cancel, options)
     handle.addEventListener('lostpointercapture', cancel, options)
+    signal?.addEventListener('abort', () => finish(), options)
     window.addEventListener('blur', () => finish(), options)
     window.addEventListener('keydown', ev => {
       if (ev.key !== 'Escape') return
@@ -128,5 +131,5 @@ export function attachResizer(
       ev.stopPropagation()
       finish()
     }, { ...options, capture: true })
-  })
+  }, { signal })
 }

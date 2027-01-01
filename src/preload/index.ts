@@ -1,9 +1,15 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type { CatalogState, PluginResult } from '../shared/plugins'
-import type { ServiceSettings, ServiceSettingsInput, DiagramProvider, ModelConnectionInput, BoundModelRequest, ModelChunk } from '../shared/services'
+import type { ServiceSettings, ServiceSettingsInput, DiagramProvider, ModelConnectionInput, BoundModelRequest, ModelCompletion, ModelChunk } from '../shared/services'
 import type { UpdateState } from '../shared/updates'
 import type { HistoryList, HistoryVersion, SearchOptions, SearchReport, BatchPreview, BatchResult } from '../shared/knowledge'
 import { CH, type TreeNode, type TextHit, type OpResult, type ConfirmOptions, type SaveFailureChoice, type FsEvent, type TagCount, type Backlink, type ImageResolution, type RelationResult } from '../shared/ipc'
+
+function runModel(request: BoundModelRequest): Promise<string>
+function runModel(request: BoundModelRequest, withUsage: true): Promise<ModelCompletion>
+function runModel(request: BoundModelRequest, withUsage?: true) {
+  return ipcRenderer.invoke(CH.modelRun, request, withUsage)
+}
 
 const api = {
   serviceSettings: (): Promise<ServiceSettings> => ipcRenderer.invoke(CH.serviceGet),
@@ -11,7 +17,7 @@ const api = {
   renderPlantuml: (source: string): Promise<string> => ipcRenderer.invoke(CH.diagramRender, source),
   testDiagramService: (input: { url: string; provider: DiagramProvider }): Promise<void> => ipcRenderer.invoke(CH.diagramTest, input),
   testModelService: (input: ModelConnectionInput): Promise<void> => ipcRenderer.invoke(CH.modelTest, input),
-  runModel: (request: BoundModelRequest): Promise<string> => ipcRenderer.invoke(CH.modelRun, request),
+  runModel,
   onModelDestinationChanged: (cb: (onlyModel: boolean) => void) => {
     const handler = (_e: Electron.IpcRendererEvent, onlyModel: boolean) => cb(onlyModel)
     ipcRenderer.on(CH.modelDestinationChanged, handler); return () => ipcRenderer.removeListener(CH.modelDestinationChanged, handler)

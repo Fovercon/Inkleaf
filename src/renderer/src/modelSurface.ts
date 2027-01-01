@@ -1,23 +1,23 @@
 import { element } from './toolDialog'
-import type { ModelDestination } from '../../shared/services'
+import type { ConfirmedModel } from '../../shared/services'
 export const surfaceButton = (label: string, run: () => void, parent: HTMLElement) => {
   const b = element('button', label); b.type = 'button'; b.onclick = run; parent.append(b); return b
 }
 type ConnectionState = 'configured' | 'missing' | 'error'
 
-export function modelConnectionLabel(node: HTMLElement, changed?: (state: ConnectionState, target?: ModelDestination) => void) {
+export function modelConnectionLabel(node: HTMLElement, changed?: (state: ConnectionState, target?: ConfirmedModel) => void) {
   let revision = 0
   node.setAttribute('role', 'status')
   node.textContent = '正在读取模型配置…'
   const refresh = async () => {
     if (revision < 0) return
     const request = ++revision
-    let state: ConnectionState, target: ModelDestination | undefined
+    let state: ConnectionState, target: ConfirmedModel | undefined
     try {
       const { provider, endpoint, model } = await window.mdr.serviceSettings()
       if (request !== revision) return
       state = endpoint && model ? 'configured' : 'missing'
-      if (state === 'configured') target = { provider, endpoint }
+      if (state === 'configured') target = { provider, endpoint, model }
       node.textContent = state === 'configured' ? `${model} · ${new URL(endpoint).host}` : '尚未配置模型连接'
     } catch {
       if (request !== revision) return

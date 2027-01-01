@@ -110,10 +110,10 @@
   #reading-settings footer { padding-top: 4px; }
 }
 
-/* When neither side fits, arrange the same controls in two compact rows. */
+/* No space beside the text. Keep the strip close to the toolbar button. */
 #reading-settings.above-preview:popover-open { display: grid; }
 #reading-settings.above-preview {
-  --settings-width: min(900px, calc(100vw - 16px));
+  --settings-width: min(720px, calc(100vw - 16px));
   grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 10px 16px;
   padding: 12px 16px 8px;

@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { inflateRawSync, inflateSync } from 'node:zlib'
+import { createModelSession } from '../src/renderer/src/modelClient'
 import { diagramPath, modelPayload, modelStream, plantumlPath, readBounded, serviceUrl, validateSettings } from '../src/main/service-core'
 
 test('service URLs allow HTTPS and exact loopback HTTP, reject credentials and untrusted cleartext', () => {
@@ -68,6 +69,97 @@ test('SSE and NDJSON parse arbitrary chunk boundaries, UTF-8 text, and cancellat
   output = ''; const ndjson = modelStream('ollama', text => output += text)
   ndjson.push('{"message":{"content":"one"},"done":false}\n{"message":{"content":"two"},"done":true}'); ndjson.finish(); assert.equal(output, 'onetwo')
 })
+test('only explicitly opted-in compatible chat adds stream_options to the same request', () => {
+  const base = { id: 'request-123', text: 'excerpt', question: 'why?' }
+  for (const provider of ['compatible', 'ollama'] as const) {
+    for (const action of ['chat', 'translate', 'explain', 'summarize'] as const) {
+      const settings = { provider, model: 'x', maxTokens: 512 }
+      const original = modelPayload(settings, { ...base, action })
+      assert.ok(!('stream_options' in original))
+      for (const includeUsage of [false, undefined, 'true' as unknown as boolean]) {
+        assert.deepEqual(modelPayload(settings, { ...base, action, includeUsage }), original)
+      }
+      const optedIn = modelPayload(settings, { ...base, action, includeUsage: true })
+      assert.deepEqual(optedIn, provider === 'compatible' && action === 'chat'
+        ? { ...original, stream_options: { include_usage: true } } : original)
+    }
+  }
+})
+
+test('SSE resolves one usage snapshot whether attached to the final answer, separate, repeated or split', () => {
+  const usage = { prompt_tokens: 120, completion_tokens: 30, total_tokens: 150, prompt_cache_hit_tokens: 32,
+    prompt_cache_miss_tokens: 88, completion_tokens_details: { reasoning_tokens: 6, secret: 'omit' } }
+  const expected = { input: 120, output: 30, total: 150, cacheHit: 32, cacheMiss: 88, reasoning: 6 }
+  const answer = { choices: [{ delta: { content: '回答' }, finish_reason: 'stop' }] }
+  for (const chunks of [
+    [{ ...answer, usage }],
+    [{ ...answer, usage: null }, { choices: [], usage }],
+    [{ ...answer, usage }, { usage }, { usage: null }],
+    [{ ...answer, usage: { prompt_tokens: 120, completion_tokens: 12 } }, { usage: { ...usage, prompt_tokens: undefined } }],
+  ]) {
+    let output = ''
+    const stream = modelStream('compatible', token => output += token)
+    const events = chunks.map(c => 'data: ' + JSON.stringify(c) + '\r\n\r\n').join('') + 'data: [DONE]\n\ndata: {"usage":{"total_tokens":999}}\n\n'
+    for (const c of events) stream.push(c)
+    assert.deepEqual(stream.finish(), expected)
+    assert.equal(output, '回答')
+  }
+  const incomplete = modelStream('compatible', () => {})
+  incomplete.push('data: ' + JSON.stringify({ ...answer, usage }) + '\n\n')
+  assert.throws(() => incomplete.finish(), /中断/)
+})
+
+test('usage includes only legitimate counters, retaining missing values and reported totals', () => {
+  const read = (usage: unknown) => modelStream('compatible', () => {}).json(JSON.stringify({
+    choices: [{ message: { content: 'ok' } }], usage,
+  }))
+  for (const invalid of [undefined, null, false, {}, { prompt_tokens: -2, completion_tokens: '5', total_tokens: 1.5,
+    completion_tokens_details: { reasoning_tokens: 2 ** 53 }, extra: 'private' }]) assert.equal(read(invalid), undefined)
+  assert.deepEqual(read({ prompt_tokens: 120, prompt_tokens_details: { cached_tokens: 32 }, completion_tokens: 30 }),
+    { input: 120, output: 30, total: 150, cacheHit: 32, cacheMiss: 88 })
+  assert.deepEqual(read({ prompt_tokens: 7, prompt_cache_miss_tokens: 0 }), { input: 7, cacheMiss: 0, cacheHit: 7 })
+  assert.deepEqual(read({ total_tokens: 0 }), { total: 0 })
+  assert.deepEqual(read({ prompt_tokens: 5, completion_tokens: 3, total_tokens: 9,
+    prompt_cache_hit_tokens: 4, prompt_cache_miss_tokens: 4, completion_tokens_details: { reasoning_tokens: 4 } }),
+    { input: 5, output: 3, total: 9 })
+  assert.deepEqual(read({ prompt_tokens: Number.MAX_SAFE_INTEGER, completion_tokens: 1 }),
+    { input: Number.MAX_SAFE_INTEGER, output: 1 })
+})
+
+test('Ollama final NDJSON and JSON counters exclude private reasoning and elapsed durations', () => {
+  const packet = { message: { content: 'done', thinking: 'private' }, done: true, prompt_eval_count: 80,
+    eval_count: 22, total_duration: 1000 }
+  const expected = { input: 80, output: 22, total: 102 }
+  const stream = modelStream('ollama', () => {})
+  stream.push('{"done":false,"eval_count":1}\n' + JSON.stringify(packet))
+  assert.deepEqual(stream.finish(), expected)
+  assert.deepEqual(modelStream('ollama', () => {}).json(JSON.stringify(packet)), expected)
+  assert.throws(() => modelStream('ollama', () => {}).json(JSON.stringify({ ...packet, done: false })), /中断/)
+})
+
+test('a delayed completion reports usage once and never after cancelling or closing its session', async () => {
+  const reports: unknown[] = []
+  const target = { provider: 'compatible' as const, endpoint: 'https://example.org', model: 'example' }
+  const result = { text: 'ok', usage: { input: 7, output: 2, total: 9 } }
+  const mdr = {
+    onModelChunk: () => () => {},
+    runModel: async () => result,
+    cancelModel: async () => {},
+  }
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: { mdr } })
+  try {
+    const session = createModelSession()
+    const run = () => session.run({ action: 'chat', text: '', question: 'why?' }, () => {}, target, undefined, value => reports.push(value))
+    assert.equal(await run(), 'ok')
+    for (const stop of [() => session.cancel(), () => session.dispose()]) {
+      const pending = run()
+      stop()
+      await assert.rejects(pending, /取消/)
+    }
+    assert.deepEqual(reports, [result.usage])
+  } finally { Reflect.deleteProperty(globalThis, 'window') }
+})
+
 test('bounded response streaming preserves UTF-8 and cancels an oversized body', async () => {
   const bytes = new TextEncoder().encode('你好'), parts = [bytes.slice(0,1), bytes.slice(1,4), bytes.slice(4)]
   const response = new Response(new ReadableStream({ pull(controller) { const part = parts.shift(); if (part) controller.enqueue(part); else controller.close() } }))

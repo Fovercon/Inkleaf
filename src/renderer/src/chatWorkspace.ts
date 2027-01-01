@@ -1,3 +1,4 @@
+import { attachChatResizer } from './chatResize'
 import { lineAtEdge } from './syncScroll'
 import type { ChatSource } from './chatThread'
 import type { EditorPane } from './editor'
@@ -81,11 +82,13 @@ export function openChatWorkspace(source: ChatSource) {
   for (const type of ['wheel', 'pointerdown', 'keydown', 'touchstart']) {
     body.addEventListener(type, interact, { signal: controller.signal, passive: true })
   }
+  const cancelResize = attachChatResizer(() => changeLayout(chatPane), controller.signal)
   changeLayout(primary)
   const close = (restore: boolean) => {
     controller.abort()
     CSS.highlights.delete('inkleaf-chat-selection')
     changeLayout()
+    document.body.style.removeProperty('--chat-width')
     if (editor.currentPath !== path || view?.state.doc !== doc) return
     if (!moved && width === innerWidth) {
       scroll.scrollTop = previewTop
@@ -98,7 +101,7 @@ export function openChatWorkspace(source: ChatSource) {
       if (selection.rangeCount) restored.add(selection.getRangeAt(0))
     }
   }
-  return { highlight, close }
+  return { highlight, close, cancelResize }
 }
 
 function captureEditorScroll(view: NonNullable<EditorPane['view']>) {
