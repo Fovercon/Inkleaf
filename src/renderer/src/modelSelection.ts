@@ -1,8 +1,11 @@
+import { newline } from '../../shared/markdown-tools'
+import { blocks, documentBlocks } from './chatBlocks'
 import type { DocumentToolsContext } from './documentTools'
 import type { SourcePane } from './chatWorkspace'
 
 export interface ModelSelection {
   pane: SourcePane
+  previewLine?: number
   path: string; expected: string; text: string; from: number; to: number; applicable: boolean
   rect: { left: number; bottom: number; top: number }
 }
@@ -13,7 +16,10 @@ export function captureModelSelection(ctx: DocumentToolsContext, editorOnly = fa
     const text = native.toString().trim(); if (!text) return
     const expected = ctx.content()
     const from = expected.indexOf(text), rect = native.getRangeAt(0).getBoundingClientRect()
-    return { pane: 'preview', path, expected, text, from, to: from + text.length, applicable: from >= 0 && expected.indexOf(text, from + 1) < 0, rect }
+    const paragraph = (node: Node | null) => (node instanceof Element ? node : node?.parentElement)?.closest('p[data-source-line]')
+    const start = paragraph(native.anchorNode)
+    const previewLine = start && start === paragraph(native.focusNode) ? Number(start.getAttribute('data-source-line')) : undefined
+    return { pane: 'preview', previewLine, path, expected, text, from, to: from + text.length, applicable: from >= 0 && expected.indexOf(text, from + 1) < 0, rect }
   }
   if (!allowEditor || !document.getElementById('editor-pane')?.getClientRects().length) return
   const { from, to } = ctx.selection()
@@ -30,10 +36,63 @@ export function placeSelectionSurface(node: HTMLElement, rect: ModelSelection['r
   node.style.left = `${left}px`
   node.style.top = `${Math.max(margin, Math.min(below + box.height <= window.innerHeight - margin ? below : rect.top - box.height - 8, window.innerHeight - box.height - margin))}px`
 }
+
+function paragraphEnd(selected: ModelSelection): number | undefined {
+  const { expected, from, to, text } = selected
+  if (!selected.applicable || !Number.isInteger(from) || !Number.isInteger(to) || from < 0 || to > expected.length) return
+  if (!text.trim() || expected.slice(from, to) !== text) return
+  // Selecting a whole paragraph may include its line ending.
+  const selectionEnd = from + text.trimEnd().length
+  try {
+    if (/\r(?!\n)/.test(expected)) return
+    const { tokens, starts, headerLines } = documentBlocks(expected)
+    if (from < starts[0]) return
+    for (const token of tokens) {
+      if (token.type !== 'paragraph_open' || token.level !== 0 || !token.map) continue
+      const [first, after] = token.map
+      const start = starts[first], next = starts[after]
+      if (from < start) return
+      const end = next === undefined ? expected.length : next - (expected[next - 2] === '\r' ? 2 : 1)
+      if (selectionEnd > end) continue
+      if (expected.slice(start, end).trim() === '[TOC]') return
+      // A rendered phrase may occur literally in a different paragraph of the source.
+      if (selected.pane === 'preview') {
+        if (selected.previewLine !== headerLines + first + 1) return
+        if (expected.indexOf(text) !== from || expected.indexOf(text, from + 1) >= 0) return
+      }
+      return end
+    }
+  } catch { /* An uncertain source map (e.g. an unfinished YAML header) is copy-only. */ }
+}
+
+export function canInsertAfterParagraph(selected: ModelSelection): boolean {
+  return paragraphEnd(selected) !== undefined
+}
+
+function insertAnswer(selected: ModelSelection, output: string) {
+  const end = paragraphEnd(selected)
+  if (end === undefined) throw new Error('无法确定选文所在段落，请复制回答。')
+  const source = selected.expected, eol = newline(source), rest = source.slice(end)
+  const answer = output.replace(/\r\n?/g, '\n').replace(/^\s*\n/, '').trimEnd()
+  if (!answer) throw new Error('回答为空，未写入文档。')
+
+  // Ensure neither edge of the reply absorbs its neighbour (e.g. an open fence
+  // or two lists merging across a blank line). Probe EOF with a plain paragraph.
+  const following = rest.replace(/^(?:[ \t]*\r?\n)+/, '') || '正文'
+  const after = 2 + answer.split('\n').length + 1
+  const tokens = blocks.parse('正文\n\n' + answer + '\n\n' + following, {})
+  if (tokens.some(({ map }) => map && (map[0] < 2 && map[1] > 2 || map[0] < after && map[1] > after))) {
+    throw new Error('回答可能改变相邻段落的格式，请复制回答。')
+  }
+  const extra = rest.trim() && !/^\r?\n[ \t]*\r?\n/.test(rest) ? eol : ''
+  return source.slice(0, end) + eol + eol + answer.replace(/\n/g, eol) + extra + rest
+}
+
 export async function applyModelResult(ctx: DocumentToolsContext, selected: ModelSelection, output: string, replacing: boolean) {
   if (!selected.applicable) throw new Error('选文无法对应唯一源码位置，请复制结果或在编辑器重新选择')
-  const eol = selected.expected.includes('\r\n') ? '\r\n' : '\n', text = output.replace(/\r?\n/g, eol)
-  const next = replacing ? selected.expected.slice(0, selected.from) + text + selected.expected.slice(selected.to)
-    : selected.expected.slice(0, selected.to) + eol + eol + text + selected.expected.slice(selected.to)
-  await ctx.edit(selected.path, selected.expected, next)
+  const { path, expected, from, to } = selected
+  if (!replacing && (ctx.path() !== path || ctx.content() !== expected)) throw new Error('文档已变化，请重新选择或复制回答。')
+  const next = replacing ? expected.slice(0, from) + output.replace(/\r?\n/g, newline(expected)) + expected.slice(to)
+    : insertAnswer(selected, output)
+  await ctx.edit(path, expected, next)
 }

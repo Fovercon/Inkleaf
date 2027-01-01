@@ -3,7 +3,7 @@ import { EditorPane } from './editor'
 // Markdown blocks follow document order. Read live positions (images and
 // fonts can reflow) but only probe the blocks around the visible boundary.
 // A folded section has no box and must never count as the top of the page.
-function lineAtEdge(scroller: HTMLElement) {
+export function lineAtEdge(scroller: HTMLElement) {
   const threshold = scroller.getBoundingClientRect().top + 24
   const blocks = scroller.querySelectorAll<HTMLElement>('[data-source-line]')
   let lo = 0, hi = blocks.length, line = 1

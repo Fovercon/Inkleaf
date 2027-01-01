@@ -1,97 +1,67 @@
 import { element } from './toolDialog'
+import { chatUsage } from './chatUsage'
 import { openServiceSettings } from './serviceSettings'
-import { createModelSession } from './modelClient'
-import { chatPane, openChatWorkspace, type SourcePane } from './chatWorkspace'
-import { applyModelResult, type ModelSelection } from './modelSelection'
+import type { createModelSession } from './modelClient'
+import { openChatWorkspace } from './chatWorkspace'
+import { applyModelResult, canInsertAfterParagraph } from './modelSelection'
 import { renderModelMarkdown } from './modelMarkdown'
 import { formatShortcut } from './platform'
 import { surfaceButton as button, modelConnectionLabel, copyModelText } from './modelSurface'
 import type { DocumentToolsContext } from './documentTools'
-import { sameModelDestination, type ConfirmedModel, type ModelMessage } from '../../shared/services'
+import { REFERENCE_LIMIT, sameModelDestination, type ConfirmedModel } from '../../shared/services'
+import { chatReference, referenceLabel, staleReference } from './chatReference'
+import { sourceNames, type ChatSource, type ChatThread, type QuickQuestion, type Turn } from './chatThread'
 import '../styles/modelChat.css'
 
-const referenceLimit = 20000
-export type ChatSource = (ModelSelection & { action: 'explain' | 'summarize' }) | { action: 'document'; path: string; text: string; pane?: SourcePane }
-
-function documentReference(ctx: DocumentToolsContext, status: HTMLElement) {
-  const text = ctx.content()
-  if (text.length > referenceLimit) status.textContent = '全文超过 20000 个字符，请选中一段文字提问。'
-  else if (!text.trim()) status.textContent = '当前文档为空，请先写入内容。'
-  else return text
-}
-
-function chatSurface(path: string, onClose: () => void, pane?: SourcePane) {
-  let restoreWorkspace: (restore: boolean) => void
+function chatSurface(thread: ChatThread, onClose: (discard: boolean) => void) {
+  const { path } = thread.source
+  let workspace: ReturnType<typeof openChatWorkspace>
   const launcher = document.getElementById('btn-ai-reader')!
   const node = element('aside', '', 'ai-chat-panel'); node.id = 'ai-chat-panel'; node.setAttribute('aria-label', 'AI 问询侧栏')
   node.tabIndex = -1
   const header = element('header', '', 'model-surface-header')
   header.append(element('strong', 'AI 问询'))
   const info = element('p', '', 'model-connection')
-  let off: () => void, localDraft = false, seenDestination = false
-  const close = (restoreFocus = false) => {
+  const meter = chatUsage(thread, info)
+  let off: () => void
+  const close = (restoreFocus = false, discard = false) => {
     if (!node.isConnected) return
     off()
+    meter.close()
+    workspace.cancelResize()
+    onClose(discard)
     node.remove()
     launcher.setAttribute('aria-expanded', 'false')
     launcher.removeAttribute('aria-controls')
-    onClose()
-    restoreWorkspace(restoreFocus)
+    workspace.close(restoreFocus && !discard)
     if (restoreFocus) launcher.focus({ preventScroll: true })
   }
   const show = (onConnection: (configured: boolean) => void, ...content: HTMLElement[]) => {
     const settings = button('模型连接', () => openServiceSettings('model'), header)
     settings.hidden = true
-    off = modelConnectionLabel(info, state => {
+    off = modelConnectionLabel(info, (state, target) => {
       const configured = state === 'configured'
-      seenDestination ||= configured
-      localDraft = !seenDestination && state === 'missing'
+      if (target && typeof thread.connection === 'object' && !sameModelDestination(target, thread.connection)) {
+        close(false, true)
+        return
+      }
+      if (target) thread.connection = target
+      else if (state === 'missing' && thread.connection === 'unknown') thread.connection = 'offline'
+      meter.connect(target)
       settings.hidden = !configured
       onConnection(configured)
     })
-    button('关闭', () => close(true), header)
-    node.append(header, info, ...content)
+    const fold = button('收起', () => close(true), header)
+    fold.setAttribute('aria-keyshortcuts', 'Escape')
+    fold.title = '收起问询，保留本窗口中的对话和草稿（Esc）'
+    node.append(header, meter.row, meter.reminder, ...content)
     document.body.append(node)
     launcher.setAttribute('aria-expanded', 'true')
     launcher.setAttribute('aria-controls', node.id)
-    restoreWorkspace = openChatWorkspace(path, pane)
+    workspace = openChatWorkspace(thread.source)
   }
   const focus = () => (node.querySelector<HTMLTextAreaElement>('textarea:enabled') ?? node).focus({ preventScroll: true })
-  return { node, header, show, handle: { path, close, focus, awaitingSetup: () => localDraft } }
-}
-
-/** Opening the guide neither reads the document nor starts a model session. */
-export function modelChatGuide(ctx: DocumentToolsContext, path: string, onDocument: (source: ChatSource) => void, onClose: () => void) {
-  const { node, show, handle } = chatSurface(path, onClose)
-  const guide = element('div', '', 'model-chat-guide')
-  guide.id = 'model-chat-guide'
-  guide.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#i-chat"/></svg>'
-  const intro = element('p')
-  guide.append(element('h2', '围绕文档提问'), intro)
-  const actions = element('div', '', 'model-surface-actions')
-  const status = element('p', '', 'model-status'); status.setAttribute('role', 'status')
-  const cite = () => {
-    if (!node.isConnected || ctx.path() !== path) return
-    const text = documentReference(ctx, status)
-    if (text) onDocument({ action: 'document', path, text, pane: chatPane })
-  }
-  const primary = button('连接模型', () => openServiceSettings('model'), actions)
-  primary.className = 'model-primary'
-  primary.disabled = true
-  const preview = button('先看发送范围', cite, actions)
-  preview.hidden = true
-  guide.append(actions, status)
-  node.setAttribute('aria-describedby', guide.id)
-  show(configured => {
-    intro.textContent = configured ? '选中文字后点击「解释」或「总结」，也可以引用全文，输入自己的问题。'
-      : '连接模型后即可提问。你也可以先在本机预览引用的全文，写下问题。'
-    primary.disabled = false
-    primary.textContent = configured ? '引用全文' : '连接模型'
-    primary.onclick = configured ? cite : () => openServiceSettings('model')
-    preview.hidden = configured
-  }, guide, element('small', '全文可先预览，每次发送前都会请你确认。', 'model-disclosure'))
-  handle.focus()
-  return handle
+  return { header, show, meter, highlight: () => workspace.highlight(thread.source), handle: { path, close, focus, awaitingSetup: () => thread.connection === 'offline' } }
 }
 
 /** One grant per window. A change invalidates even a prompt still awaiting a reply. */
@@ -104,100 +74,224 @@ export class SelectionConsent {
   }
 }
 
-export function modelChatPanel(ctx: DocumentToolsContext, source: ChatSource, onClose: () => void, task = createModelSession(), consent = new SelectionConsent()) {
-  const selection = source.action === 'document' ? undefined : source
-  const filename = source.path.split('/').pop()
-  let disposed = false, pending = false, confirming = false, history: ModelMessage[] = [], lastOutput = '', lastSuccess = false, applying = false
+function appendTurn(messages: HTMLElement, turn: Turn) {
+  const user = element('article', '', 'model-message user')
+  user.append(element('small', '你'), element('p', turn.prompt))
+  const answer = element('article', '', 'model-message assistant')
+  const body = element('div', '正在生成…', 'model-answer md-preview')
+  answer.append(element('small', '墨页 AI'), body, element('div', '', 'model-turn-usage'))
+  messages.append(user, answer)
+  const markIncomplete = () => {
+    answer.classList.add('incomplete')
+    if (turn.output.trim()) answer.append(element('small', turn.error?.includes('截断') ? '回答已截断' : '回答未完成'))
+    else body.textContent = turn.error?.includes('长度上限') ? turn.error : '本次未收到回答。可以重试，问题已保留。'
+  }
+  if (turn.output) renderModelMarkdown(body, turn.output)
+  if (turn.error) markIncomplete()
+  return { body, markIncomplete }
+}
+
+export function modelChatPanel(ctx: DocumentToolsContext, thread: ChatThread, onClose: (ended: boolean) => void,
+  task: ReturnType<typeof createModelSession>, consent: SelectionConsent, quick?: QuickQuestion) {
+  const { turns, position } = thread
+  let { source } = thread
+  let selection = source.action === 'selection' ? source : undefined
+  const filename = source.path.split(/[\\/]/).pop()
+  let disposed = false, pending = false, confirming = false, applying = false
   let renderTimer: ReturnType<typeof setTimeout> | undefined
-  const { header, show, handle } = chatSurface(source.path, () => {
+  const { header, show, handle, highlight, meter } = chatSurface(thread, ended => {
     disposed = true
     task.dispose()
     clearTimeout(renderTimer)
-    onClose()
-  }, source.pane)
-  const quote = element('details', '', 'model-source')
-  const showReference = () => {
-    quote.replaceChildren(element('summary', `引用${selection ? '选文' : '全文'} · ${source.text.length} 字符 · ${filename}`), element('blockquote', source.text))
-    quote.open = !selection
-  }
-  showReference()
-  const fresh = button('新对话', () => {
-    if (pending || applying || confirming || disposed || ctx.path() !== source.path) return
-    if (source.action === 'document') {
-      const text = documentReference(ctx, status)
-      if (!text) return
-      source.text = text
-      showReference()
+    if (!ended) {
+      if (pending) {
+        const last = turns[turns.length - 1]
+        last.error = '已停止生成，问题已保留。'
+        last.finished = true
+      } else thread.draft = question.value
+      thread.status = pending ? '已停止生成，问题已保留。' : confirming ? '' : status.textContent ?? ''
+      thread.position = {
+        messages: messages.scrollTop, expanded: quote.open, reference: reference.excerpt.scrollTop,
+        start: question.selectionStart, end: question.selectionEnd, input: question.scrollTop,
+      }
     }
-    history = []; lastOutput = ''; lastSuccess = false; messages.replaceChildren()
-    status.textContent = selection ? '已清空对话，引用选文保持不变。' : '已清空对话，重新引用了当前全文。'
-    update(); question.focus()
-  }, header)
+    onClose(ended)
+  })
+  const status = element('p', '', 'model-status')
+  status.setAttribute('role', 'status')
+  const reference = chatReference(ctx, thread, status, next => {
+    quick = undefined
+    thread.revise(next)
+    highlight()
+    showReference()
+    renderBoundary()
+    status.textContent = (next.action === 'none' ? '已切到不引用。' : '已更新引用。') +
+      (turns.length ? '此前问答仅供查看，不会随新问题发送。' : '')
+    update()
+    question.focus({ preventScroll: true })
+    messages.scrollTop = messages.scrollHeight
+  })
+  const { quote } = reference
+  const showReference = () => {
+    source = thread.source
+    selection = source.action === 'selection' ? source : undefined
+    insertable = undefined
+    reference.render()
+  }
+  if (position) quote.open = position.expanded
+  const reset = async (end: boolean) => {
+    if (pending || applying || confirming || disposed || ctx.path() !== source.path) return
+    const next = !end && source.action === 'document' ? reference.read('document') : source
+    if (!next) return
+    confirming = true; update()
+    try {
+      if (end || turns.length) {
+        const accepted = await window.mdr.confirm(end ? {
+          title: '结束本篇对话？', okLabel: '结束对话',
+          message: `将清除本窗口中《${filename}》的引用、对话和未发送的草稿。其他文档不受影响。`,
+        } : {
+          title: '开始新对话？', okLabel: '新对话',
+          message: `将清空本窗口中《${filename}》所有版本的问答，保留草稿。${selection ? '继续引用原选文' : source.action === 'document' ? '重新引用当前全文' : source.action === 'chapter' ? '继续引用原章节' : '不引用文档'}，其他文档不受影响。`,
+        })
+        if (!accepted || disposed || ctx.path() !== source.path) return
+      }
+      if (end) { handle.close(true, true); return }
+      if (next.action === 'document' && ctx.content() !== next.text) { status.textContent = '文档已修改，请重新引用。'; return }
+      turns.length = 0
+      thread.version = 1
+      thread.source = next
+      showReference()
+      messages.replaceChildren()
+      meter.render()
+      status.textContent = source.action === 'document' ? '已清空对话，重新引用了当前全文。' : '已清空对话，保留草稿和提问范围。'
+    } catch {
+      status.textContent = '无法确认操作，对话已保留。'
+    } finally {
+      confirming = false
+      if (!disposed) { update(); question.focus() }
+    }
+  }
+  const fresh = button('新对话', () => void reset(false), header)
+  fresh.title = '清空问答，保留问题草稿'
   const messages = element('div', '', 'model-messages'); messages.setAttribute('role', 'log'); messages.setAttribute('aria-label', '问询对话')
+  const nearBottom = (distance = 2) => messages.scrollHeight - messages.scrollTop - messages.clientHeight < distance
+  const boundary = (version: number, scope: ChatSource['action']) =>
+    element('div', `v${version} · ${sourceNames[scope]}`, 'model-boundary')
+  const renderBoundary = () => {
+    if (!turns.length) return
+    if (messages.lastElementChild?.classList.contains('model-boundary')) messages.lastElementChild.remove()
+    if (turns.at(-1)?.version !== thread.version) messages.append(boundary(thread.version, source.action))
+  }
+  for (const [i, turn] of turns.entries()) {
+    if (turn.version !== turns[i - 1]?.version) messages.append(boundary(turn.version, turn.scope))
+    appendTurn(messages, turn)
+  }
+  renderBoundary()
+  const guide = element('div', '', 'model-chat-guide')
+  guide.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#i-chat"/></svg>'
+  guide.append(element('h2', '想问点什么？'), element('p', '直接输入问题，或从上方选择要引用的内容。'))
   const composer = element('div', '', 'model-composer'), question = element('textarea')
-  question.setAttribute('aria-label', '向 AI 提问'); question.placeholder = selection ? '基于选文提问，或继续追问…' : '针对全文提问，或继续追问…'; question.maxLength = 4000; question.rows = 2
-  if (selection) question.value = selection.action === 'summarize' ? '请总结这段选文的主要内容。' : '请解释这段选文中的概念、逻辑与背景。'
-  const actions = element('div', '', 'model-surface-actions'), status = element('p', '', 'model-status'); status.setAttribute('role', 'status')
+  question.setAttribute('aria-label', '向 AI 提问'); question.maxLength = 4000; question.rows = 2
+  question.autocomplete = 'off'
+  question.value = quick ? (quick === 'summarize' ? '请总结这段选文的主要内容。' : '请解释这段选文中的概念、逻辑与背景。') : thread.draft
+  const actions = element('div', '', 'model-surface-actions')
   const tools = element('div', '', 'model-surface-actions model-output-actions')
-  const copy = button('复制回答', () => copyModelText(lastOutput, status), tools)
-  const insert = button('插入选文后', () => void apply(), tools)
+  const copy = button('复制回答', () => copyModelText(turns.at(-1)?.output ?? '', status), tools)
+  const insert = button('插入本段后', () => void apply(), tools)
+  insert.title = '在选文所在段落之后另起一段插入回答'
+  const copyOnly = element('small', '无法确定段落位置，可复制回答。')
+  tools.append(copyOnly)
+  let insertable: boolean | undefined
+  const end = button('结束对话', () => void reset(true), actions)
+  end.className = 'model-end-chat'
   const hint = element('small', formatShortcut('CmdOrCtrl+Enter') + ' 发送')
   actions.append(hint)
   let configured: boolean | undefined
   const send = button('连接模型', () => configured ? void ask() : openServiceSettings('model'), actions)
   const stop = button('停止', () => { task.cancel(); status.textContent = '正在取消…' }, actions)
   send.className = 'model-primary'
-  const disclosure = element('small', selection ? '只发送选文和本次对话，图片需点击加载。' : '每次确认后都会发送全文和本次对话，包括文档属性与注释。', 'model-disclosure')
+  const disclosure = element('small', '', 'model-disclosure')
+  disclosure.id = 'model-disclosure'
+  question.setAttribute('aria-describedby', disclosure.id)
+  const describe = () => {
+    const { history, trimmed } = thread.context()
+    const count = history.length / 2
+    const scope = source.action === 'none' ? '不发送文档' : `${sourceNames[source.action]} ${source.text.length} 字符`
+    const previous = count ? `含本版最近 ${count} 轮问答` : '不含历史问答'
+    return `${scope} · 问题 ${question.value.trim().length} 字符 · ${previous}${trimmed ? '（已裁剪）' : ''}`
+  }
   composer.append(question, actions, status)
   const update = () => {
-    send.hidden = pending; stop.hidden = !pending; hint.hidden = pending || !configured
-    tools.hidden = pending || !lastOutput
-    insert.hidden = !selection?.applicable || !lastSuccess && !applying
+    send.hidden = end.hidden = pending; stop.hidden = !pending; hint.hidden = pending || !configured
+    const last = turns.at(-1)
+    tools.hidden = pending || !last?.output.trim()
+    const offerInsert = !!selection && last?.version === thread.version && !pending && !last.error && !last.inserted
+    if (offerInsert && selection) insertable ??= canInsertAfterParagraph(selection)
+    insert.hidden = !offerInsert || !insertable
+    copyOnly.hidden = !offerInsert || !!insertable
     messages.setAttribute('aria-busy', String(pending))
     const busy = pending || applying || confirming
-    send.disabled = busy || configured === undefined || (configured && (!question.value.trim() || source.text.length > referenceLimit))
-    stop.disabled = !pending; copy.disabled = !lastOutput; insert.disabled = busy || !lastSuccess || !selection?.applicable; fresh.disabled = busy
-    question.disabled = busy
+    guide.hidden = turns.length > 0 || source.action !== 'none'
+    messages.hidden = !guide.hidden
+    question.placeholder = source.action === 'none' ? '直接提问，不引用文档…' : `针对${sourceNames[source.action]}提问，或继续追问…`
+    if (!pending) disclosure.textContent = describe()
+    reference.disable(busy)
+    meter.disable(busy)
+    send.disabled = busy || configured === undefined || (configured && (!question.value.trim() || source.text.length > REFERENCE_LIMIT))
+    stop.disabled = !pending; copy.disabled = tools.hidden; insert.disabled = busy || insert.hidden
+    fresh.disabled = end.disabled = question.disabled = busy
   }
   const apply = async () => {
-    if (!selection || pending || applying || !lastSuccess) return
+    const last = turns.at(-1)
+    if (!selection || !last || last.version !== thread.version || insert.disabled || disposed) return
     applying = true; update()
-    try { await applyModelResult(ctx, selection, lastOutput, false); lastSuccess = false; status.textContent = '已写入文档，历史中保留原文。' }
-    catch (e) { status.textContent = e instanceof Error ? e.message : '文档已变化，回答已保留' }
+    try {
+      await applyModelResult(ctx, selection, last.output, false)
+      last.inserted = true
+      status.textContent = '已写入文档，历史中保留原文。'
+    } catch (e) { status.textContent = e instanceof Error ? e.message : '文档已变化，回答已保留' }
     finally { applying = false; if (!disposed) update() }
   }
   const ask = async () => {
-    if (!configured || disposed || confirming || pending || applying || !question.value.trim() || source.text.length > referenceLimit) return
+    if (!configured || disposed || confirming || pending || applying || !question.value.trim() || source.text.length > REFERENCE_LIMIT) return
     if (ctx.path() !== source.path) { handle.close(); return }
-    const draft = question.value, prompt = draft.trim(), before = history.slice()
+    const draft = question.value, prompt = draft.trim()
+    const { history: before, trimmed } = thread.context()
     const revision = consent.revision
     const stale = () => {
       if (disposed || ctx.path() !== source.path) return true
-      if (selection) {
-        if (consent.revision === revision) return false
-        status.textContent = '模型已更换，未发送。请重新确认发送。'
-      } else {
-        if (ctx.content() === source.text) return false
-        status.textContent = '文档已修改，请点击「新对话」重新引用全文。'
+      if (consent.revision !== revision) status.textContent = '模型已更换，未发送。请重新确认发送。'
+      else {
+        const changed = staleReference(ctx, source)
+        if (!changed) return false
+        status.textContent = changed
+        reference.updateLength()
       }
       return true
     }
     if (stale()) return
-    let confirmed: ConfirmedModel
+    let confirmed: ConfirmedModel, includeUsage: boolean
     confirming = true; status.textContent = '正在确认发送范围…'; update()
     try {
       const { provider, endpoint, model } = await window.mdr.serviceSettings()
+      includeUsage = await meter.includeUsage(model)
       if (stale()) return
       if (!endpoint || !model) { status.textContent = '请先在「模型连接」中配置服务。'; return }
       confirmed = { provider, endpoint, model }
-      if (!selection || !consent.allows(confirmed)) {
+      if (typeof thread.connection !== 'object' || !sameModelDestination(confirmed, thread.connection)) {
+        status.textContent = '模型服务已更换，未发送。请重新引用。'
+        return
+      }
+      if (source.action !== 'none' && (!selection || !consent.allows(confirmed))) {
         const target = `${new URL(endpoint).host}（${model}）`
-        const approved = await window.mdr.confirm(selection ? {
-          title: '发送选文？', okLabel: '发送选文',
-          message: `将选文（${source.text.length} 个字符）${before.length ? '、问题和本次对话' : '和问题'}发送至 ${target}？\n在此窗口使用该模型时，后续选文问询将直接发送。`,
-        } : {
-          title: '发送全文？', okLabel: '发送全文',
-          message: `将《${filename}》的 Markdown 全文（${source.text.length} 个字符，含文档属性和注释）、问题和本次对话发送至 ${target}？`,
+        const name = sourceNames[source.action]
+        const label = selection ? '选文' : `《${filename}》的 Markdown ${referenceLabel(source)}`
+        const previous = before.length ? `本版 ${before.length / 2} 轮问答（${before.reduce((sum, m) => sum + m.content.length, 0)} 个字符）` : '不含历史问答'
+        const approved = await window.mdr.confirm({
+          title: `发送${name}？`, okLabel: `发送${name}`,
+          message: `发送至 ${target}\n${label} · v${thread.version}（${source.text.length} 个字符）\n问题 ${prompt.length} 个字符 · ${previous}\n` +
+            (selection ? '在此窗口使用该模型时，后续选文问询将直接发送。' : '引用范围内的属性和注释也会发送。') +
+            (thread.version > 1 ? '此前版本不会发送。' : ''),
         })
         if (stale()) return
         if (!approved) { status.textContent = '已取消发送，问题已保留。'; return }
@@ -211,42 +305,53 @@ export function modelChatPanel(ctx: DocumentToolsContext, source: ChatSource, on
       confirming = false
       if (!disposed) { update(); question.focus() }
     }
-    let trimmed = false
-    while (before.length > 18 || before.reduce((n, m) => n + m.content.length, 0) > 40000) { before.splice(0, 2); trimmed = true }
-    pending = true; lastSuccess = false; lastOutput = ''; question.value = ''; update()
-    const user = element('article', '', 'model-message user'); user.append(element('small', '你'), element('p', prompt))
-    const answer = element('article', '', 'model-message assistant'), body = element('div', '正在生成…', 'model-answer md-preview')
-    answer.append(element('small', '墨页 AI'), body); messages.append(user, answer); messages.scrollTop = messages.scrollHeight
+    if (!turns.length) messages.append(boundary(thread.version, source.action))
+    const turn: Turn = { model: confirmed.model, version: thread.version, scope: source.action, prompt, output: '' }
+    turns.push(turn)
+    thread.draft = draft
+    pending = true; question.value = ''; update()
+    const { body, markIncomplete } = appendTurn(messages, turn)
+    messages.scrollTop = messages.scrollHeight
     const contextHint = trimmed ? '较早的对话已从本次上下文中移除。' : ''
     status.textContent = contextHint + '正在生成…'
+    let followAnswer = true
     const paint = () => {
       renderTimer = undefined
-      if (!disposed) { const nearBottom = messages.scrollHeight - messages.scrollTop - messages.clientHeight < 90; renderModelMarkdown(body, lastOutput); if (nearBottom) messages.scrollTop = messages.scrollHeight }
+      if (disposed) return
+      followAnswer = nearBottom(90)
+      renderModelMarkdown(body, turn.output)
+      if (followAnswer) messages.scrollTop = messages.scrollHeight
     }
     try {
-      lastOutput = await task.run({ action: 'chat', text: source.text, question: prompt, history: before }, text => {
-        if (!lastOutput.trim() && text.trim()) status.textContent = contextHint + '正在生成…'
-        lastOutput = text
+      turn.output = await task.run({ action: 'chat', text: source.text, question: prompt, history: before, includeUsage }, text => {
+        if (!turn.output.trim() && text.trim()) status.textContent = contextHint + '正在生成…'
+        turn.output = text
         if (!renderTimer) renderTimer = setTimeout(paint, 100)
       }, confirmed, () => {
         status.textContent = contextHint + '思考中…'
         body.textContent = '正在等待正文…'
-      })
+      }, usage => { turn.usage = usage })
       if (disposed) return
-      clearTimeout(renderTimer); paint(); lastSuccess = true
-      history = lastOutput.length <= 20000 ? [...before, { role: 'user', content: prompt }, { role: 'assistant', content: lastOutput }] : []
-      status.textContent = lastOutput.length <= 20000 ? '已完成，可以继续追问。回答仅保留在本次窗口中。' : '已完成。回答较长，下次提问将只使用引用内容，不携带此前对话。'
+      clearTimeout(renderTimer); paint(); thread.draft = ''
+      status.textContent = turn.output.length <= 20000 ? '已完成，可以继续追问。回答仅保留在本次窗口中。' : '已完成。回答较长，下次提问不携带此前对话。'
     } catch (e) {
       if (disposed) return
       clearTimeout(renderTimer); paint()
       question.value = draft
       const message = e instanceof Error ? e.message : '请求失败，请重试。'
       status.textContent = message
-      answer.classList.add('incomplete')
-      // This label stays with the turn even when copying or retrying changes the status.
-      if (lastOutput.trim()) answer.append(element('small', message.includes('截断') ? '回答已截断' : '回答未完成'))
-      else { lastOutput = ''; body.textContent = message.includes('长度上限') ? message : '本次未收到回答。可以重试，问题已保留。' }
-    } finally { pending = false; if (!disposed) update() }
+      turn.error = message
+      markIncomplete()
+    } finally {
+      pending = false
+      if (!disposed) {
+        turn.finished = true
+        meter.render()
+        update()
+        // Reappearing controls reduce the log height after the last chunk.
+        if (followAnswer) messages.scrollTop = messages.scrollHeight
+      }
+    }
   }
   const initialRevision = consent.revision
   const initialPrompt = question.value
@@ -257,13 +362,31 @@ export function modelChatPanel(ctx: DocumentToolsContext, source: ChatSource, on
     if (ready) send.setAttribute('aria-keyshortcuts', window.mdr.platform === 'darwin' ? 'Meta+Enter' : 'Control+Enter')
     else send.removeAttribute('aria-keyshortcuts')
     update()
+    // The receipts and budget notice affect scrollHeight and clientHeight.
+    // Restoring before the connection label renders them clamps the offset.
+    if (first && position) messages.scrollTop = position.messages
     // Only the original selection action can initiate a request. Finishing
     // setup or changing a model must never submit a draft.
-    if (first && ready && selection && consent.revision === initialRevision && question.value === initialPrompt) void ask()
-  }, quote, messages, tools, composer, disclosure)
-  question.oninput = update
+    if (first && ready && quick && selection && consent.revision === initialRevision && question.value === initialPrompt) void ask()
+  }, reference.group, reference.note, reference.row, guide, messages, tools, composer, disclosure)
+  question.oninput = () => {
+    thread.draft = question.value
+    if (status.textContent?.startsWith('已完成')) status.textContent = ''
+    update()
+  }
   question.onkeydown = event => { if (!event.isComposing && (event.metaKey || event.ctrlKey) && event.key === 'Enter') { event.preventDefault(); void ask() } }
-  if (source.text.length > referenceLimit) status.textContent = '选文超过 20000 字符，请缩小选择范围。'
-  update(); question.focus()
-  return handle
+  status.textContent = thread.status
+  if (source.text.length > REFERENCE_LIMIT) status.textContent = '选文超过 20000 字符，请缩小选择范围。'
+  update(); question.focus({ preventScroll: true })
+  if (position) {
+    question.setSelectionRange(position.start, position.end)
+    question.scrollTop = position.input
+    reference.excerpt.scrollTop = position.reference
+  }
+  const refreshDocument = () => {
+    const follow = nearBottom()
+    reference.updateLength()
+    if (follow) messages.scrollTop = messages.scrollHeight
+  }
+  return { ...handle, refreshDocument }
 }

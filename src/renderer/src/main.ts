@@ -35,6 +35,7 @@ import { bootPlugins, onPluginStateChange, pluginSnapshot } from './pluginRuntim
 import { openPluginCenter, setupPluginCenter } from './pluginCenter'
 import { registerModelPlugin } from './modelReader'
 import { chatPane, setupChatWorkspace } from './chatWorkspace'
+import { sizeChat } from './chatResize'
 import { openServiceSettings } from './serviceSettings'
 import { registerDiagramPlugins } from './diagrams'
 import { registerCalloutPlugin } from './bundled-callout'
@@ -115,6 +116,7 @@ function registerBuiltinPanels() {
 }
 
 let modelDocument: string | null | undefined
+let foldChat: (() => void) | undefined
 let preferredRail: PanelSlot | undefined
 
 function keepReadingPosition(change: () => void) {
@@ -147,7 +149,6 @@ function applyWorkspaceMode(origin?: ReadingOrigin) {
 // persisting tentative widths or re-rendering the toolbar and home screen.
 function sizePanes(widths = getState().widths) {
   const hidden = getState().collapsed
-  const width = $('#workspace').clientWidth
   const panelWidth = (p: PanelDef) => {
     const owner = p.sharesWidth ? getPanel(p.sharesWidth) ?? p : p
     const saved = widths[owner.id]
@@ -161,9 +162,12 @@ function sizePanes(widths = getState().widths) {
   // of text after allowing for editor gutters, paper margins and scrollbars.
   const readingMin = 368 + getState().readingPadding * 2
   const writingMin = 432
+  const singleMin = Math.max(writingMin, readingMin)
+  if (chatPane) sizeChat(singleMin)
+  const width = $('#workspace').clientWidth
   const splitMin = readingMin + writingMin
   const compact = !!chatPane && split && width < splitMin
-  const reserve = chatPane ? (split ? splitMin : Math.max(writingMin, readingMin)) : undefined
+  const reserve = chatPane ? (split ? splitMin : singleMin) : undefined
   const fit = fitWorkspace(width, split, leftWidth, rightWidth, preferredRail, reserve)
   // Keep the previous width while a closing rail fades out of the flex row.
   if (fit.left) sidebar.style.width = fit.left + 'px'
@@ -551,6 +555,12 @@ async function captureCurrentDocument(): Promise<void> {
   }
   const path = editor.currentPath
   if (!path) return
+  tabs.capturePath(path, editor.exportState(), rememberPreviewTop(path), editor.isDirty())
+  const session = tabs.get(tabs.indexOf(path))
+  if (session && !editor.isDirty()) session.diskContent = editor.getContent()
+}
+
+function rememberPreviewTop(path: string) {
   // Navigation can cancel the pending scroll save, even before the first
   // scroll event. A hidden preview has no trustworthy scroll position.
   const positions = getState().scrollByPath
@@ -560,9 +570,19 @@ async function captureCurrentDocument(): Promise<void> {
     positions[path] = top
     saveState()
   }
-  tabs.capturePath(path, editor.exportState(), top, editor.isDirty())
-  const session = tabs.get(tabs.indexOf(path))
-  if (session && !editor.isDirty()) session.diskContent = editor.getContent()
+  return top
+}
+
+// A tab reopens at the ordinary reading width. Fold while the outgoing
+// preview can still map the visible text back to that layout.
+function leaveChatWorkspace() {
+  if (!chatPane) return
+  foldChat?.()
+  const path = editor.currentPath
+  if (!path) return
+  const top = rememberPreviewTop(path)
+  const tab = tabs.get(tabs.indexOf(path))
+  if (tab) tab.scrollY = top
 }
 
 async function saveCachedTab(tab: DocSession): Promise<void> {
@@ -637,7 +657,7 @@ async function closeTabUi(i: number): Promise<void> {
       if (savedIndex < 0) return // A removed original was recovered to a separate copy.
       closing.dirty = false
       const next = tabs.close(savedIndex)
-      if (locksEditor) editor.clear()
+      if (locksEditor) { leaveChatWorkspace(); editor.clear() }
       if (!next) closeFileUi()
       else if (session.showHome !== true) await openFileNow(next.path)
     } catch (error) { showDocumentError('保存失败，标签页仍保持打开', error) }
@@ -660,6 +680,7 @@ async function goHomeUi(): Promise<void> {
 
 /** 清空文档区 UI（所有标签已关或书库关闭时） */
 function closeFileUi(keepTabs = false) {
+  leaveChatWorkspace()
   cancelPendingPreview()
   if (scrollSaveTimer) { clearTimeout(scrollSaveTimer); scrollSaveTimer = null }
   if (!keepTabs && tabs.count) {
@@ -750,6 +771,7 @@ async function openFileNow(path: string, opts?: OpenDocumentOptions): Promise<bo
     await captureCurrentDocument()
     const restored = !!existing?.editorJSON && (existing.dirty || !existing.stale && text === diskContent)
     const sess = tabs.activate(path, { newTab: opts?.newTab || session.showHome === true })
+    leaveChatWorkspace()
     cancelPendingPreview()
     if (scrollSaveTimer) { clearTimeout(scrollSaveTimer); scrollSaveTimer = null }
     runtime.currentFile = path
@@ -1173,8 +1195,7 @@ async function exportTo(kind: 'pdf' | 'html', target: string, file = runtime.cur
       frame = await snapshotForExport(previewScroll, preview, text, file, true)
       checkDocument()
     }
-    const name = exportName(file)
-    const html = await buildStandaloneHtml(frame.snapshot, name)
+    const html = await buildStandaloneHtml(frame.snapshot, file, kind)
     checkDocument()
     if (kind === 'html') {
       await window.mdr.writeFile(target, html)
@@ -1344,31 +1365,44 @@ function setupAppSettings() {
         return
       }
 
-      // Measure both sides of the actual scrollport. A visible outline can
-      // leave much less room on the right than the window width suggests.
+      // Centre on the invoker, nudging right only as far as the rendered
+      // column requires. The editor is never a landing spot for this menu.
       const page = previewScroll.getBoundingClientRect()
+      const centre = anchor.left + anchor.width / 2
       const gap = 8
-      const needed = parseFloat(getComputedStyle(panel).getPropertyValue('--reading-side-width')) + gap * 2
-      const showPage = !!runtime.currentFile && page.width > 0
-      const useRight = innerWidth - page.right >= needed
-      const above = showPage && !useRight && page.left < needed
+      const sideWidth = parseFloat(getComputedStyle(panel).getPropertyValue('--reading-side-width'))
+      const columnEnd = runtime.currentFile && page.width ? preview.getBoundingClientRect().right + gap : 0
+      const above = columnEnd > 0 && (columnEnd > centre || columnEnd + sideWidth + gap > innerWidth)
       panel.classList.toggle('above-preview', above)
-      const side = useRight ? gap : innerWidth - page.left + gap
-      panel.style.setProperty('--settings-right', showPage && !above
-        ? `${side}px`
-        : `calc(${innerWidth - anchor.left}px - var(--settings-width))`)
+      const preferred = innerWidth - centre
+      panel.style.setProperty('--settings-right', above
+        ? `calc(${preferred}px - var(--settings-width) / 2)`
+        : `${Math.min(preferred - sideWidth / 2, innerWidth - columnEnd - sideWidth)}px`)
 
       // Leave the line width intact while adjusting it. Reserve only the
       // height below the tabs/heading, including in the immersive layout.
       const originalTop = page.top - parseFloat(getComputedStyle(previewScroll).marginTop)
       previewScroll.style.marginTop = above ? `${Math.max(0, top + panel.offsetHeight + gap - originalTop)}px` : ''
     }
-    // Measure after responsive sidebars have settled, including when a panel
-    // changes size without a window resize.
-    const observer = new ResizeObserver(align)
+    // Changing the panel layout also resizes the scroller. Write in the
+    // next frame, outside ResizeObserver delivery, and leave the slider
+    // under the pointer until a width drag commits.
+    let frame = 0
+    const observer = new ResizeObserver(() => {
+      if (frame) return
+      frame = requestAnimationFrame(() => {
+        frame = 0
+        if (!panel.querySelector('#reading-width:active')) align()
+      })
+    })
+    if (isReading) $('#reading-width').addEventListener('change', () => {
+      if (panel.matches(':popover-open')) align()
+    })
     panel.addEventListener('beforetoggle', event => {
       if (event.newState === 'closed') {
         observer.disconnect()
+        cancelAnimationFrame(frame)
+        frame = 0
         if (isReading) previewScroll.style.marginTop = ''
         return
       }
@@ -1376,6 +1410,7 @@ function setupAppSettings() {
       observer.observe($('#titlebar'))
       if (isReading) {
         observer.observe(panel)
+        observer.observe(preview)
         observer.observe(previewPane)
         observer.observe(sidebar)
       }
@@ -1451,7 +1486,11 @@ function setupActions() {
   setupRailButtons('sidebar', () => runCommand('toggle-sidebar'))
   for (const id of ['library-switch', 'empty-switch-library', 'home-switch-library']) $('#'+id).addEventListener('click', showRecentLibraries)
   setupAppSettings()
-  setupReadingSettings(change => positionPanes(() => keepReadingPosition(change), true))
+  setupReadingSettings(change => positionPanes(() => keepReadingPosition(() => {
+    change()
+    // Paper margins also bound how wide the chat divider can move.
+    if (chatPane) applyLayout()
+  }), true))
   $('#btn-tools').addEventListener('click', openDocumentTools)
   // 工具栏与空状态按钮统一走命令分发
   $('#btn-open-folder').addEventListener('click', () => runCommand('open-folder'))
@@ -1662,7 +1701,7 @@ async function boot() {
   })
   // 内置插件立即激活；外部插件通过沙箱声明注册。
   registerCalloutPlugin()
-  registerModelPlugin(documentTools, () => {
+  foldChat = registerModelPlugin(documentTools, () => {
     const view = editor.view
     if (view && !view.state.selection.main.empty) view.dispatch({ selection: { anchor: view.state.selection.main.head } })
   })
