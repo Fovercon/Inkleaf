@@ -23,7 +23,7 @@ test('direct chat omits the entire reference message for both providers', () => 
 test('revisions isolate history in both directions even after returning to the same source', () => {
   const doc = { action: 'document' as const, path: 'secret.md', text: 'private' }
   const thread = new ChatThread(doc)
-  const reply = (prompt: string) => thread.turns.push({ version: thread.version, scope: thread.source.action, prompt, output: 'answer' })
+  const reply = (prompt: string) => thread.turns.push({ version: thread.version, scope: thread.source.action, model: 'sample', prompt, output: 'answer' })
   thread.draft = 'follow up'
   reply('old')
   thread.revise({ ...doc, text: 'edited' })

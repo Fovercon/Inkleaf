@@ -57,6 +57,16 @@ app.whenReady().then(async () => {
     if (mode === 'slow') { res.writeHead(200, { 'Content-Type': 'text/event-stream' }); res.write('data: {"choices":[{"delta":{"content":"partial"}}]}\n\n'); return }
     if (req.url === '/api/chat') { res.writeHead(200, { 'Content-Type': 'application/x-ndjson' }); res.write('{"message":{"content":"本地"},"done":false}\n'); res.end('{"message":{"content":"总结"},"done":true}\n'); return }
     res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+    if (mode.startsWith('usage-')) {
+      const usage = { prompt_tokens: 120, completion_tokens: 30, total_tokens: 150,
+        prompt_cache_hit_tokens: 32, prompt_cache_miss_tokens: 88, completion_tokens_details: { reasoning_tokens: 6 } }
+      const chunk = data => res.write('data: ' + JSON.stringify(data) + '\n\n')
+      const choices = [{ delta: { content: '带用量的回答' }, finish_reason: 'stop' }]
+      chunk({ choices, usage: mode === 'usage-separate' ? null : usage })
+      if (mode !== 'usage-final') chunk({ choices: [], usage })
+      res.end(mode === 'usage-cut' ? '' : 'data: [DONE]\n\n')
+      return
+    }
     if (mode === 'limited') {
       res.write('data: {"choices":[{"delta":{"reasoning_content":"private-reasoning"}}]}\n\n')
       finishLimited = content => res.end('data: ' + JSON.stringify({ choices: [{ delta: { content }, finish_reason: 'length' }] }) + '\n\ndata: [DONE]\n\n')
@@ -862,8 +872,8 @@ app.whenReady().then(async () => {
   assert.ok(await run(`(() => {
     const panel=document.getElementById('reading-settings'), box=panel.getBoundingClientRect()
     const trigger=document.getElementById('btn-reading-settings').getBoundingClientRect()
-    const clearOfSplit = document.querySelector('#editor-pane').clientWidth && box.right <= document.querySelector('#preview-scroll').getBoundingClientRect().left
-    return box.top >= trigger.bottom && (clearOfSplit || box.right >= trigger.left && box.left < trigger.right) &&
+    const centre = trigger.left + trigger.width / 2
+    return box.top >= trigger.bottom && box.left <= centre && box.right >= centre &&
       box.right <= innerWidth && box.left >= 0 && box.bottom <= innerHeight && panel.scrollWidth <= panel.clientWidth
   })()`))
   assert.ok(await run(`document.querySelector('#preview').getBoundingClientRect().right <= document.querySelector('#preview-scroll').getBoundingClientRect().right + 1`))
@@ -1024,12 +1034,17 @@ app.whenReady().then(async () => {
     received, documentPrompts, chapterPrompts, resetPrompts,
     approveReset(value) { permitReset = value }, approveDocument(value) { approveDocument = value },
   })
+  await require('./chat-usage-checks.cjs')({
+    window, run, until, check, edit, select, askWithoutSelection, surfaceClick, enterQuestion, finishChat, closeChat, endChat,
+    received, documentPrompts, setMode(value) { mode = value }, save, cfg
+  })
   await require('./chat-continuity-checks.cjs')({
     run, until, edit, select, file, other, askWithoutSelection, surfaceClick, enterQuestion, finishChat, closeChat, endChat,
     check, received, documentPrompts, selectionPrompts, setMode(value) { mode = value }, approveEnd(value) { permitEnd = value }, save, cfg
   })
   await require('./insertion-checks.cjs')({ run, until, edit, select, invoke, surfaceClick, finishChat, endChat, check, file, received })
   await require('./chat-workspace-checks.cjs')({
+    setMode(value) { mode = value },
     window, run, until, edit, select, closeChat, endChat, enterQuestion, finishChat, check, received, file, other, citeDocument
   })
   console.log(`${checks} reading / diagram / model UI checks passed`)

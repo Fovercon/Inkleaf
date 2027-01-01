@@ -19,7 +19,7 @@ function firstBlock(container: Element, top: number): Element | null {
   if (!child) return null
   // A tight list item can have bare text before a nested list.
   if (container.tagName === 'LI' && (!child.matches('p, ul, ol, blockquote') || child.getBoundingClientRect().top > top)) return null
-  if (child.matches('ul, ol, li, blockquote, table, thead, tbody')) return firstBlock(child, top) ?? child
+  if (child.matches('ul, ol, li, blockquote, table, thead, tbody, article.model-message, .model-answer')) return firstBlock(child, top) ?? child
   return child
 }
 

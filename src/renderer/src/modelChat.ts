@@ -1,4 +1,5 @@
 import { element } from './toolDialog'
+import { chatUsage } from './chatUsage'
 import { openServiceSettings } from './serviceSettings'
 import type { createModelSession } from './modelClient'
 import { openChatWorkspace } from './chatWorkspace'
@@ -21,10 +22,13 @@ function chatSurface(thread: ChatThread, onClose: (discard: boolean) => void) {
   const header = element('header', '', 'model-surface-header')
   header.append(element('strong', 'AI 问询'))
   const info = element('p', '', 'model-connection')
+  const meter = chatUsage(thread, info)
   let off: () => void
   const close = (restoreFocus = false, discard = false) => {
     if (!node.isConnected) return
     off()
+    meter.close()
+    workspace.cancelResize()
     onClose(discard)
     node.remove()
     launcher.setAttribute('aria-expanded', 'false')
@@ -43,20 +47,21 @@ function chatSurface(thread: ChatThread, onClose: (discard: boolean) => void) {
       }
       if (target) thread.connection = target
       else if (state === 'missing' && thread.connection === 'unknown') thread.connection = 'offline'
+      meter.connect(target)
       settings.hidden = !configured
       onConnection(configured)
     })
     const fold = button('收起', () => close(true), header)
     fold.setAttribute('aria-keyshortcuts', 'Escape')
     fold.title = '收起问询，保留本窗口中的对话和草稿（Esc）'
-    node.append(header, info, ...content)
+    node.append(header, meter.row, meter.reminder, ...content)
     document.body.append(node)
     launcher.setAttribute('aria-expanded', 'true')
     launcher.setAttribute('aria-controls', node.id)
     workspace = openChatWorkspace(thread.source)
   }
   const focus = () => (node.querySelector<HTMLTextAreaElement>('textarea:enabled') ?? node).focus({ preventScroll: true })
-  return { header, show, highlight: () => workspace.highlight(thread.source), handle: { path, close, focus, awaitingSetup: () => thread.connection === 'offline' } }
+  return { header, show, meter, highlight: () => workspace.highlight(thread.source), handle: { path, close, focus, awaitingSetup: () => thread.connection === 'offline' } }
 }
 
 /** One grant per window. A change invalidates even a prompt still awaiting a reply. */
@@ -74,7 +79,7 @@ function appendTurn(messages: HTMLElement, turn: Turn) {
   user.append(element('small', '你'), element('p', turn.prompt))
   const answer = element('article', '', 'model-message assistant')
   const body = element('div', '正在生成…', 'model-answer md-preview')
-  answer.append(element('small', '墨页 AI'), body)
+  answer.append(element('small', '墨页 AI'), body, element('div', '', 'model-turn-usage'))
   messages.append(user, answer)
   const markIncomplete = () => {
     answer.classList.add('incomplete')
@@ -94,13 +99,16 @@ export function modelChatPanel(ctx: DocumentToolsContext, thread: ChatThread, on
   const filename = source.path.split(/[\\/]/).pop()
   let disposed = false, pending = false, confirming = false, applying = false
   let renderTimer: ReturnType<typeof setTimeout> | undefined
-  const { header, show, handle, highlight } = chatSurface(thread, ended => {
+  const { header, show, handle, highlight, meter } = chatSurface(thread, ended => {
     disposed = true
     task.dispose()
     clearTimeout(renderTimer)
     if (!ended) {
-      if (pending) turns[turns.length - 1].error = '已停止生成，问题已保留。'
-      else thread.draft = question.value
+      if (pending) {
+        const last = turns[turns.length - 1]
+        last.error = '已停止生成，问题已保留。'
+        last.finished = true
+      } else thread.draft = question.value
       thread.status = pending ? '已停止生成，问题已保留。' : confirming ? '' : status.textContent ?? ''
       thread.position = {
         messages: messages.scrollTop, expanded: quote.open, reference: reference.excerpt.scrollTop,
@@ -154,6 +162,7 @@ export function modelChatPanel(ctx: DocumentToolsContext, thread: ChatThread, on
       thread.source = next
       showReference()
       messages.replaceChildren()
+      meter.render()
       status.textContent = source.action === 'document' ? '已清空对话，重新引用了当前全文。' : '已清空对话，保留草稿和提问范围。'
     } catch {
       status.textContent = '无法确认操作，对话已保留。'
@@ -227,6 +236,7 @@ export function modelChatPanel(ctx: DocumentToolsContext, thread: ChatThread, on
     question.placeholder = source.action === 'none' ? '直接提问，不引用文档…' : `针对${sourceNames[source.action]}提问，或继续追问…`
     if (!pending) disclosure.textContent = describe()
     reference.disable(busy)
+    meter.disable(busy)
     send.disabled = busy || configured === undefined || (configured && (!question.value.trim() || source.text.length > REFERENCE_LIMIT))
     stop.disabled = !pending; copy.disabled = tools.hidden; insert.disabled = busy || insert.hidden
     fresh.disabled = end.disabled = question.disabled = busy
@@ -260,10 +270,11 @@ export function modelChatPanel(ctx: DocumentToolsContext, thread: ChatThread, on
       return true
     }
     if (stale()) return
-    let confirmed: ConfirmedModel
+    let confirmed: ConfirmedModel, includeUsage: boolean
     confirming = true; status.textContent = '正在确认发送范围…'; update()
     try {
       const { provider, endpoint, model } = await window.mdr.serviceSettings()
+      includeUsage = await meter.includeUsage(model)
       if (stale()) return
       if (!endpoint || !model) { status.textContent = '请先在「模型连接」中配置服务。'; return }
       confirmed = { provider, endpoint, model }
@@ -295,7 +306,7 @@ export function modelChatPanel(ctx: DocumentToolsContext, thread: ChatThread, on
       if (!disposed) { update(); question.focus() }
     }
     if (!turns.length) messages.append(boundary(thread.version, source.action))
-    const turn: Turn = { version: thread.version, scope: source.action, prompt, output: '' }
+    const turn: Turn = { model: confirmed.model, version: thread.version, scope: source.action, prompt, output: '' }
     turns.push(turn)
     thread.draft = draft
     pending = true; question.value = ''; update()
@@ -312,14 +323,14 @@ export function modelChatPanel(ctx: DocumentToolsContext, thread: ChatThread, on
       if (followAnswer) messages.scrollTop = messages.scrollHeight
     }
     try {
-      turn.output = await task.run({ action: 'chat', text: source.text, question: prompt, history: before }, text => {
+      turn.output = await task.run({ action: 'chat', text: source.text, question: prompt, history: before, includeUsage }, text => {
         if (!turn.output.trim() && text.trim()) status.textContent = contextHint + '正在生成…'
         turn.output = text
         if (!renderTimer) renderTimer = setTimeout(paint, 100)
       }, confirmed, () => {
         status.textContent = contextHint + '思考中…'
         body.textContent = '正在等待正文…'
-      })
+      }, usage => { turn.usage = usage })
       if (disposed) return
       clearTimeout(renderTimer); paint(); thread.draft = ''
       status.textContent = turn.output.length <= 20000 ? '已完成，可以继续追问。回答仅保留在本次窗口中。' : '已完成。回答较长，下次提问不携带此前对话。'
@@ -334,6 +345,8 @@ export function modelChatPanel(ctx: DocumentToolsContext, thread: ChatThread, on
     } finally {
       pending = false
       if (!disposed) {
+        turn.finished = true
+        meter.render()
         update()
         // Reappearing controls reduce the log height after the last chunk.
         if (followAnswer) messages.scrollTop = messages.scrollHeight
@@ -349,6 +362,9 @@ export function modelChatPanel(ctx: DocumentToolsContext, thread: ChatThread, on
     if (ready) send.setAttribute('aria-keyshortcuts', window.mdr.platform === 'darwin' ? 'Meta+Enter' : 'Control+Enter')
     else send.removeAttribute('aria-keyshortcuts')
     update()
+    // The receipts and budget notice affect scrollHeight and clientHeight.
+    // Restoring before the connection label renders them clamps the offset.
+    if (first && position) messages.scrollTop = position.messages
     // Only the original selection action can initiate a request. Finishing
     // setup or changing a model must never submit a draft.
     if (first && ready && quick && selection && consent.revision === initialRevision && question.value === initialPrompt) void ask()
@@ -366,7 +382,6 @@ export function modelChatPanel(ctx: DocumentToolsContext, thread: ChatThread, on
     question.setSelectionRange(position.start, position.end)
     question.scrollTop = position.input
     reference.excerpt.scrollTop = position.reference
-    messages.scrollTop = position.messages
   }
   const refreshDocument = () => {
     const follow = nearBottom()

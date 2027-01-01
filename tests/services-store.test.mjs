@@ -105,6 +105,35 @@ try {
     }
   }
   console.log('PASS length limits preserve partial text and flag empty answers for SSE, NDJSON and JSON without forwarding reasoning')
+  await invoke('save', settings)
+  const chat = { ...documentQuestion, confirmedModel: settings.model, includeUsage: true }
+  const usage = { prompt_tokens: 120, completion_tokens: 30, total_tokens: 150, completion_tokens_details: { reasoning_tokens: 6 },
+    prompt_cache_hit_tokens: 32, prompt_cache_miss_tokens: 88, private_data: 'omit this field' }
+  const content = { choices: [{ delta: { content: 'answer' }, finish_reason: 'stop' }], usage }
+  const eventsWithUsage = [content, { choices: [], usage }].map(data => 'data: ' + JSON.stringify(data) + '\n\n').join('')
+  let calls = 0
+  const respond = data => async (_url, options) => {
+    calls++
+    const body = JSON.parse(options.body)
+    assert.deepEqual(body.stream_options, { include_usage: true })
+    assert.ok(!('includeUsage' in body))
+    return new Response(data, { headers: { 'Content-Type': 'text/event-stream' } })
+  }
+  globalThis.fetch = respond(eventsWithUsage + 'data: [DONE]\n\n')
+  const completion = () => handlers.get('services:model')(event, chat, true)
+  chunks.length = 0
+  assert.deepEqual(await completion(), {
+    text: 'answer', usage: { input: 120, output: 30, total: 150, cacheHit: 32, cacheMiss: 88, reasoning: 6 },
+  })
+  assert.equal(calls, 1)
+  assert.deepEqual(chunks, [{ id: chat.id, text: 'answer' }])
+  assert.equal(await invoke('model', chat), 'answer')
+  globalThis.fetch = respond(eventsWithUsage)
+  await assert.rejects(completion, /中断/)
+  globalThis.fetch = respond('data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n')
+  assert.equal((await completion()).usage, undefined)
+  assert.equal(calls, 4)
+  console.log('PASS one completed request returns sanitized usage once, interrupted and subsequent requests do not inherit counters')
   await invoke('save', { ...settings, maxTokens: 12000 })
   let release
   const pending = new Promise(resolve => { release = resolve })
