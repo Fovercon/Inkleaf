@@ -2,7 +2,7 @@ import { app, BrowserWindow, ipcMain, safeStorage, type IpcMainInvokeEvent, type
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { CH } from '../shared/ipc'
-import { sameModelDestination, type ModelConnectionInput, type BoundModelRequest, type ServiceSettings, type ServiceSettingsInput, type DiagramProvider } from '../shared/services'
+import { sameModelDestination, type ModelConnectionInput, type BoundModelRequest, type ModelCompletion, type ServiceSettings, type ServiceSettingsInput, type DiagramProvider } from '../shared/services'
 import { modelPayload, modelStream, diagramPath, readBounded, serviceUrl, validateSettings } from './service-core'
 
 type Stored = Pick<ServiceSettings, 'plantumlUrl' | 'diagramProvider' | 'provider' | 'endpoint' | 'model' | 'maxTokens'> & { encryptedKey?: string }
@@ -110,7 +110,7 @@ async function renderRemoteDiagram(event: IpcMainInvokeEvent, source: string, en
 }
 
 async function requestCompletion(event: IpcMainInvokeEvent, { provider, endpoint, key: secret }: ModelConnectionInput,
-  payload: ReturnType<typeof modelPayload>, requestId?: string) {
+  payload: ReturnType<typeof modelPayload>, requestId?: string): Promise<ModelCompletion> {
   // A renderer can reload before an aborted stream's finally block drains.
   // It may replace a cancelled job; the old job cannot emit or clear this one.
   const slots = requestId ? jobs : probes
@@ -149,10 +149,9 @@ async function requestCompletion(event: IpcMainInvokeEvent, { provider, endpoint
       if (single) { if (chunk) progress(); json += chunk }
       else stream.push(chunk)
     }, abort.signal)
-    if (single) stream.json(json)
-    else stream.finish()
+    const usage = single ? stream.json(json) : stream.finish()
     if (!result.trim()) throw new Error('模型没有返回文本内容')
-    return result
+    return { text: result, usage }
   } catch (error) {
     if (timedOut) throw new Error(requestId ? '模型已连续 90 秒没有返回新内容，请重试。' : '连接测试超时，请检查服务状态。')
     throw networkError(error, abort.signal)
@@ -177,13 +176,14 @@ export function registerServiceIpc() {
   ipcMain.handle(CH.modelCancel, (event, id: string) => {
     trust(event); const job = jobs.get(event.sender.id); if (job?.id === id) job.abort.abort()
   })
-  ipcMain.handle(CH.modelRun, async (event, input: BoundModelRequest) => {
+  ipcMain.handle(CH.modelRun, async (event, input: BoundModelRequest, withUsage?: boolean) => {
     trust(event); await load()
     if (!input?.destination || !sameModelDestination(input.destination, settings)) throw new Error('模型服务已更换，请重新选择文字开始会话')
     if ((input.action === 'chat' || input.confirmedModel !== undefined) && input.confirmedModel !== settings.model) throw new Error('模型已更换，未发送。请重新确认发送。')
     const payload = modelPayload(settings, input)
     if (!settings.endpoint || !settings.model) throw new Error('请先配置模型服务地址和模型名称')
-    return requestCompletion(event, { ...settings, key }, payload, input.id)
+    const answer = await requestCompletion(event, { ...settings, key }, payload, input.id)
+    return withUsage === true ? answer : answer.text
   })
   ipcMain.handle(CH.modelTest, async (event, draft: ModelConnectionInput) => {
     trust(event); await load()

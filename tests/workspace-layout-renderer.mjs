@@ -121,24 +121,36 @@ app.whenReady().then(async()=>{
  assert.equal(await run('document.getElementById("backlink-count").textContent'),'1')
  mode='long';await refresh()
  checks.push('only actual backlinks contribute to the header count; deferred mentions remain a separate explicit search')
- // Compare the whole scrollport, including text that might fill the available width.
- // The editor, outline and library all change the free space beside it.
+ // Keep the typesetting popover anchored to its invoker without covering the
+ // rendered column. A wide, centred column can leave room inside the scrollport.
  function readingPanelFits() {
    const panel = document.querySelector('#reading-settings:popover-open')
    if (!panel || panel.getAnimations().length) return false
    const box = panel.getBoundingClientRect(), page = __layout.previewScroll.getBoundingClientRect()
-   return box.left >= 0 && box.right <= innerWidth && box.top >= 0 && box.bottom <= innerHeight &&
-     panel.scrollWidth <= panel.clientWidth && page.height >= 150 &&
-     (box.right <= page.left || box.left >= page.right || box.bottom <= page.top)
+   const button = document.getElementById('btn-reading-settings').getBoundingClientRect()
+   const centre = button.left + button.width / 2
+   return box.left >= 0 && box.right <= innerWidth && box.bottom <= innerHeight &&
+     box.top >= button.bottom && box.top <= button.bottom + 10 && box.left <= centre && box.right >= centre &&
+     panel.scrollWidth <= panel.clientWidth && panel.scrollHeight <= panel.clientHeight && page.height >= 150 &&
+     (box.left >= __layout.preview.getBoundingClientRect().right || box.bottom <= page.top)
  }
  const panelFits = '(' + readingPanelFits.toString() + ')()'
  await run('document.querySelector("#btn-reading-settings").click()')
  await until('document.querySelector("#reading-settings:popover-open")?.getAnimations().length===0')
- assert.ok(await run(panelFits), 'reading layout obscures text with the default editor and both sidebars')
- win.setContentSize(1024,768)
- await until('innerWidth===1024 && document.getElementById("right-panes").offsetWidth===0')
+ assert.ok(await run(panelFits), 'split reading panel must stay by its button and clear of the text')
+ for (const [width, height] of [[2494,1371],[1000,708]]) {
+   win.setContentSize(width,height)
+   await until('innerWidth===' + width + ' && ' + panelFits)
+   if (width === 2494) {
+     await until('!document.getElementById("reading-settings").classList.contains("above-preview")')
+     await run('document.querySelector("#reading-settings [data-width=fit]").click()')
+     await until(panelFits)
+     await run('document.querySelector("#reading-settings .reading-reset").click()')
+     await until(panelFits)
+   }
+ }
+ await until('document.getElementById("right-panes").offsetWidth===0')
  assert.ok((await measure()).preview>=300)
- await until('document.getElementById("reading-settings").getBoundingClientRect().right <= __layout.previewScroll.getBoundingClientRect().left')
  await until('document.getElementById("reading-limit").textContent.includes(__layout.previewScroll.clientWidth + " px")')
  win.setContentSize(1360,880)
  await until('innerWidth===1360 && document.querySelectorAll(".backlink-item").length===13')
@@ -149,7 +161,7 @@ app.whenReady().then(async()=>{
  await run('__layout.getState().widths.outline='+originalRail+';__layout.applyLayout()')
  await until(panelFits)
  await run('document.querySelector("#reading-settings .settings-close").click()')
- checks.push('the reading panel stays outside the text as the rails disappear and return')
+ checks.push('split typesetting stays anchored at 1000, 1360 and 2494 px through rail and full-width changes')
  assert.equal((await measure()).right,after.right)
  checks.push('the narrow split layout temporarily hides the rail and restores all 13 mentions on widening')
  const handle=await run('(()=>{const r=document.getElementById("resizer-outline").getBoundingClientRect();return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+60)}})()')
@@ -339,6 +351,13 @@ app.whenReady().then(async()=>{
  win.showInactive()
  await switchLayout('reading')
  await railsSettled()
+ await click('#btn-reading-settings')
+ for (const [width, height] of [[1360,880],[2494,1371],[1000,708]]) {
+   win.setContentSize(width,height)
+   await until('innerWidth===' + width + ' && ' + panelFits)
+ }
+ await click('#reading-settings .settings-close')
+ checks.push('single-pane typesetting stays below the toolbar button through wide and narrow sizes')
  win.setContentSize(780,540)
  // innerWidth can change before the resize handler runs. Measure only
  // after the reading layout has actually hidden its right rail.

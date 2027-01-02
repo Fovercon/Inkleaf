@@ -1,0 +1,75 @@
+.model-service-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 1px 0 9px;
+  color: var(--control-secondary-ink);
+}
+.ai-chat-panel .model-service-row .model-connection {
+  margin: 0;
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.model-usage-button {
+  max-width: 58%;
+  border: 0;
+  background: transparent;
+  border-radius: 6px;
+  padding: 4px 5px;
+  font: 500 12px/1.4 var(--font-ui);
+  cursor: pointer;
+  color: var(--control-accent-ink);
+  overflow-wrap: anywhere;
+  text-align: right;
+}
+.model-usage-button::after { content: ' ›'; }
+.model-usage-button:enabled:hover { background: var(--accent-soft); }
+.model-usage-button:disabled { cursor: default; color: var(--text-dim); }
+.model-budget {
+  color: var(--control-accent-ink);
+  background: var(--accent-soft);
+  padding: 5px 8px;
+  border-radius: 6px;
+  font: 12px/1.4 var(--font-ui);
+  margin-bottom: 8px;
+}
+.model-turn-usage:not(:empty) {
+  margin-top: 6px;
+  font: 12px/1.65 var(--font-ui);
+  color: var(--control-secondary-ink);
+  font-variant-numeric: tabular-nums;
+}
+.model-turn-usage summary { cursor: pointer; }
+.model-turn-usage summary:hover { color: var(--control-accent-ink); }
+.model-turn-usage details[open] div { padding-left: 13px; }
+.usage-dialog .tool-body { max-height: none; padding: 5px; margin: -3px; }
+.usage-dialog .usage-totals {
+  background: var(--accent-soft);
+  color: var(--control-accent-ink);
+  border-radius: 10px;
+  padding: 12px 14px;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.usage-totals > div { display: flex; gap: 4px 14px; flex-wrap: wrap; margin-top: 6px; }
+.usage-totals span:first-child { margin-right: auto; }
+.usage-dialog h3 { margin: 18px 0 4px; font-size: 15px; overflow-wrap: anywhere; }
+.usage-dialog h3 small { margin-left: 8px; color: var(--text-dim); font-weight: 400; }
+.usage-dialog .tool-field { font-size: 13px; min-width: 130px; margin-block: 7px; }
+.usage-dialog .usage-request { flex-direction: row-reverse; align-items: center; justify-content: start; margin: 14px 0 3px; }
+.usage-dialog .tool-hint { margin: 4px 0; }
+.usage-dialog .usage-clear { margin-right: auto; }
+/* Reserve the composer and fold control even when both document and
+   budget notices are visible above a fully expanded reference. */
+@media (max-height: 760px) {
+  .ai-chat-panel:has(.model-source[open]) { padding-block: 8px; }
+  .ai-chat-panel:has(.model-source[open]) .model-source blockquote { max-height: 8vh; margin-block: 5px; }
+  .ai-chat-panel:has(.model-source[open]) .model-output-actions { padding-block: 4px; }
+  .ai-chat-panel:has(.model-source[open]) .model-composer { padding-top: 6px; }
+  .ai-chat-panel .model-service-row { margin-bottom: 4px; }
+  .ai-chat-panel .model-messages { min-height: 60px; }
+}
